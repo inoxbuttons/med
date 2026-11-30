@@ -7,6 +7,7 @@ import { parseByRules } from '../nlu/rule-parser';
 import { ClinicProfileService } from '../profile/clinic-profile.service';
 import { DialogEngine, EngineDeps, matchClinics, safeSay } from './dialog-engine.service';
 import { DialogSession, emptyState } from './dialog-state';
+import { normalizeGoals } from './dialog-goals';
 
 const NOW = new Date(2026, 10, 18, 9, 0); // среда, 18 ноября 2026, 09:00
 
@@ -538,7 +539,8 @@ describe('DialogEngine: смена клиники', () => {
     await say('Запиши меня к терапевту на 14:00 сегодня');
     await say('Нет');
     const r = await say('А на Русском поле?');
-    expect(r.text).toContain('На сегодня в клинике «21 Век на Русском поле» свободного времени нет');
+    expect(r.text).toContain('На сегодня в 14:00 в клинике «21 Век на Русском поле» свободного времени нет.');
+    expect(r.text).toContain('Ближайшее свободное время:');
     expect(r.text).toContain('Пятница, 20 ноября');
     expect(r.text).not.toContain('Северном');
   });
@@ -650,6 +652,215 @@ describe('DialogEngine: реплика модели (say)', () => {
     expect(safeSay('Сейчас запишу')).toBeUndefined();
     expect(safeSay('Могу записать Вас к другому врачу')).toBe('Могу записать Вас к другому врачу');
     expect(safeSay('  ')).toBeUndefined();
+    expect(safeSay('В какую клинику Вам удобнее?')).toBe('В какую клинику Вам удобнее?');
+    expect(safeSay('В какую клинику Вам удобнее?', false)).toBeUndefined();
+  });
+});
+
+// ── Несколько целей и «услуга у врача» (ответы Qwen сохранены как есть, 2026-11-30) ──
+const Q_NEURO_USG = 'к неврологу и на узи щитовидки в пятницу утром';
+const QWEN_NEURO_USG: Frame = {
+  goal: 'book', subject: 'speciality',
+  entities: { speciality: 'невролог', serviceQuery: 'узи щитовидной железы', dayOfWeek: 'fri', timeOfDay: 'morning' },
+  next: [{ goal: 'book', subject: 'service', entities: { serviceQuery: 'узи щитовидной железы', dayOfWeek: 'fri', timeOfDay: 'morning' } }],
+};
+const Q_THREE = 'хочу к неврологу и гастроэнтерологу завтра';
+const QWEN_THREE: Frame = {
+  goal: 'book', subject: 'speciality', entities: { speciality: 'невролог', relativeDay: 'tomorrow' },
+  say: 'Давайте начнём с невролога: подскажите, в какую клинику вы предпочитаете обратиться?',
+  next: [{ goal: 'book', entities: { speciality: 'гастроэнтеролог' } }],
+};
+const clone = <T,>(x: T): T => JSON.parse(JSON.stringify(x));
+
+describe('DialogEngine: желаемое время занято — ближайшее', () => {
+  // Нестерова: завтра (19.11) 14:30 и 15:00, суббота (21.11) 10:00 и 11:30.
+  const run = async (text: string, entities: Frame['entities']) => {
+    const { say, session } = setup({ [text]: { goal: 'book', entities: { doctorName: 'Нестерова', ...entities } } });
+    session.patient = PATIENT as any;
+    return say(text);
+  };
+
+  it('«утром» без дня: в первый свободный день утра нет — первое свободное утро, без «всё занято»', async () => {
+    const r = await run('к Нестеровой утром', { timeOfDay: 'morning' });
+    expect(r.text).toContain('Суббота, 21 ноября 10:00');
+    expect(r.text).not.toContain('14:30');
+    expect(r.text).not.toContain('свободного времени нет');
+  });
+
+  it('«вечером»: вечера нет совсем — сказать и показать ближайшее в любое время', async () => {
+    const r = await run('к Нестеровой вечером', { timeOfDay: 'evening' });
+    expect(r.text).toContain('Вечером в ближайшие три недели мест нет.');
+    expect(r.text).not.toContain('Вечером свободного времени нет.');
+    expect(r.text).toContain('Ближайшее свободное время:');
+    expect(r.text).toContain('Завтра 14:30');
+  });
+
+  it('«завтра вечером»: завтра только днём — сказать про завтра вечер и про вечера, показать ближайшее', async () => {
+    const r = await run('к Нестеровой завтра вечером', { relativeDay: 'tomorrow', timeOfDay: 'evening' });
+    expect(r.text).toContain('На завтра вечером свободного времени нет.');
+    expect(r.text).toContain('Вечером в ближайшие три недели мест нет.');
+    expect(r.text).toContain('Завтра 14:30');
+  });
+
+  it('«в пятницу в 10:00»: в пятницу пусто — сказать и предложить то же время в ближайший день', async () => {
+    const r = await run('к Нестеровой в пятницу в 10:00', { dayOfWeek: 'fri', time: '10:00' });
+    expect(r.text).toContain('На 20 ноября в 10:00 свободного времени нет.');
+    expect(r.text).toContain('Ближайшее свободное время:');
+    expect(r.text).toContain('Суббота, 21 ноября 10:00');
+  });
+
+  it('«завтра в 12:00»: завтра есть другое время — «в 12:00 занято» и ближайшее к 12:00 в тот же день', async () => {
+    const r = await run('к Нестеровой завтра в 12:00', { relativeDay: 'tomorrow', time: '12:00' });
+    expect(r.text).toContain('В 12:00 уже занято');
+    expect(r.text).toContain('14:30');
+  });
+
+  it('«в субботу утром»: есть — без лишних сообщений', async () => {
+    const r = await run('к Нестеровой в субботу утром', { dayOfWeek: 'sat', timeOfDay: 'morning' });
+    expect(r.text).toContain('Суббота, 21 ноября 10:00');
+    expect(r.text).not.toContain('свободного времени нет');
+  });
+});
+
+describe('normalizeGoals', () => {
+  it('врач/услуга следующей цели убирается из первой', () => {
+    const f = clone(QWEN_NEURO_USG);
+    normalizeGoals(f);
+    expect(f.entities).toEqual({ speciality: 'невролог', dayOfWeek: 'fri', timeOfDay: 'morning' });
+    expect(f.next![0].entities.serviceQuery).toBe('узи щитовидной железы');
+  });
+  it('«к Нестеровой и на МРТ»: МРТ остаётся только во второй цели', () => {
+    const f: Frame = { goal: 'book', entities: { doctorName: 'Нестерова', serviceQuery: 'МРТ головного мозга' }, next: [{ goal: 'book', entities: { serviceQuery: 'МРТ головного мозга' } }] };
+    normalizeGoals(f);
+    expect(f.entities).toEqual({ doctorName: 'Нестерова' });
+  });
+  it('общий день и время суток — во все цели, точное время — нет; свои условия цели не трогаются', () => {
+    const f: Frame = {
+      goal: 'book', entities: { speciality: 'терапевт', relativeDay: 'tomorrow', time: '10:00', clinic: 'Северный' },
+      next: [{ goal: 'book', entities: { speciality: 'гастроэнтеролог' } }, { entities: { speciality: 'кардиолог', dayOfWeek: 'fri' } }],
+    };
+    normalizeGoals(f);
+    expect(f.next![0].entities).toEqual({ speciality: 'гастроэнтеролог', relativeDay: 'tomorrow', clinic: 'Северный' });
+    expect(f.next![1]).toEqual({ goal: 'book', entities: { speciality: 'кардиолог', dayOfWeek: 'fri', clinic: 'Северный' } });
+  });
+  it('разные специальности в корне и next не трогаются', () => {
+    const f: Frame = { goal: 'book', entities: { speciality: 'терапевт' }, next: [{ goal: 'book', entities: { speciality: 'гастроэнтеролог' } }] };
+    normalizeGoals(f);
+    expect(f.entities.speciality).toBe('терапевт');
+  });
+});
+
+describe('DialogEngine: несколько целей', () => {
+  it('объявление очереди, фраза модели с вопросом не показывается, день переносится во вторую цель', async () => {
+    const { say, session, booking } = setup({ [Q_THREE]: clone(QWEN_THREE) });
+    session.patient = PATIENT as any;
+    let r = await say(Q_THREE);
+    expect(r.text).toContain('Запишу Вас по очереди: невролог, гастроэнтеролог. Сначала — невролог.');
+    expect(r.text).not.toContain('в какую клинику');
+    expect(r.text).toContain('Завтра 14:30');
+    await say('', 'choice:1');
+    await say('первичный');
+    r = await say('да');
+    expect(r.text).toContain('Вы записаны');
+    expect(r.text).toContain('Теперь — гастроэнтеролог.');
+    // У гастроэнтеролога завтра времени нет — сказано именно про завтра, ближайшее — сегодня.
+    expect(r.text).toContain('На завтра свободного времени нет.');
+    expect(r.text).toContain('Ближайшее свободное время:');
+    expect(r.text).toContain('Сегодня 16:30');
+    expect(booking.calls.book).toHaveLength(1);
+  });
+
+  it('ответ Qwen «невролог + УЗИ» в корне — сначала невролог, потом УЗИ (не два раза УЗИ)', async () => {
+    const booking = fakeBooking();
+    const { say, session } = setup({ [Q_NEURO_USG]: clone(QWEN_NEURO_USG) }, booking);
+    session.patient = PATIENT as any;
+    // У невролога в пятницу утром занято — сказано, ближайшее утро; УЗИ ждёт в очереди одно.
+    const r = await say(Q_NEURO_USG);
+    expect(r.text).toContain('Запишу Вас по очереди: невролог, УЗИ щитовидной железы. Сначала — невролог.');
+    expect(r.text).toContain('На 20 ноября утром свободного времени нет.');
+    expect(r.text).toContain('Ближайшее свободное время:');
+    expect(r.text).toContain('Суббота, 21 ноября 10:00');
+    expect(r.text).not.toContain('Ультразвуковое');
+    expect(session.state.queue).toHaveLength(1);
+    expect(session.state.queue[0].entities).toMatchObject({ serviceQuery: 'узи щитовидной железы', dayOfWeek: 'fri', timeOfDay: 'morning' });
+    expect(session.state.entities.serviceQuery).toBeUndefined();
+  });
+
+  it('отказ от первой записи — без «Подобрать другое время?», сразу следующая цель', async () => {
+    const { say, session } = setup({
+      'к неврологу и гастроэнтерологу': { goal: 'book', entities: { speciality: 'невролог' }, next: [{ goal: 'book', entities: { speciality: 'гастроэнтеролог' } }] },
+    });
+    session.patient = PATIENT as any;
+    await say('к неврологу и гастроэнтерологу');
+    await say('', 'choice:1');
+    await say('первичный');
+    const r = await say('нет');
+    expect(r.text).toContain('Хорошо, эту запись не создаю.');
+    expect(r.text).toContain('Теперь — гастроэнтеролог.');
+    expect(r.text).not.toContain('Подобрать другое время');
+    expect(r.text).not.toContain('Пожалуйста!');
+    expect(r.text).toContain('Петров');
+  });
+
+  it('вторая запись не предлагается на время первой', async () => {
+    const usg = (time: string): Slot => ({ ...slot(undefined, '2026-11-19', time, 'Завтра', 101) });
+    const booking = fakeBooking({
+      async findSlots(q) {
+        if (q.serviceId === 101) return [usg('14:30'), usg('15:30')];
+        return SCHEDULE.filter((x) => x.doctorId === q.doctorId && x.date === '2026-11-19');
+      },
+    });
+    const { say, session } = setup({
+      'к Нестеровой и на узи щитовидки завтра': { goal: 'book', entities: { doctorName: 'Нестерова', relativeDay: 'tomorrow' }, next: [{ goal: 'book', entities: { serviceQuery: 'узи щитовидной' } }] },
+    }, booking);
+    session.patient = PATIENT as any;
+    await say('к Нестеровой и на узи щитовидки завтра');
+    await say('', 'choice:1'); // 14:30
+    await say('первичный');
+    const r = await say('да');
+    expect(r.text).toContain('Теперь — УЗИ щитовидной.');
+    expect(r.text).toContain('15:30');
+    expect(r.text).not.toMatch(/Завтра 14:30\n|\. Завтра 14:30$/m);
+    expect(session.state.options.map((o: any) => o.slot?.time)).toEqual(['15:30']);
+  });
+});
+
+describe('DialogEngine: услуга у врача («на УЗИ к Попович»)', () => {
+  it('врач этого не делает — честно сказать и дать выбор', async () => {
+    const { say, session } = setup({ 'на узи щитовидки к Нестеровой': { goal: 'book', subject: 'doctor', entities: { doctorName: 'Нестерова', serviceQuery: 'узи щитовидки' } } });
+    session.patient = PATIENT as any;
+    const r = await say('на узи щитовидки к Нестеровой');
+    expect(r.text).toContain('Нестерова Ольга Ивановна — невролог. На «УЗИ щитовидки» к этому врачу не записывают.');
+    expect(r.quickReplies?.map((q) => q.label)).toEqual(['Приём: Нестерова О. И.', 'Записаться на «УЗИ щитовидки»']);
+
+    const r2 = await say('', 'choice:2');
+    expect(r2.text).toContain('Ультразвуковое исследование щитовидной железы');
+    expect(r2.text).toContain('09:00');
+  });
+
+  it('выбор «Приём у врача» — обычная запись к врачу', async () => {
+    const { say, session } = setup({ 'на узи щитовидки к Нестеровой': { goal: 'book', entities: { doctorName: 'Нестерова', serviceQuery: 'узи щитовидки' } } });
+    session.patient = PATIENT as any;
+    await say('на узи щитовидки к Нестеровой');
+    const r = await say('', 'choice:1');
+    expect(r.text).toContain('Нестерова');
+    expect(r.text).toContain('14:30');
+  });
+
+  it('услуга есть среди типов приёма врача — запись к нему с этим типом, без вопроса «первичный/повторный»', async () => {
+    const booking = fakeBooking({
+      async visitServices() {
+        return [{ id: 102, name: 'Консультация невролога первичная', price: 2000, priceFrom: false, clinicId: 3, clinicName: 'Русское поле' }];
+      },
+    });
+    const { say, session } = setup({ 'на консультацию невролога к Нестеровой': { goal: 'book', entities: { doctorName: 'Нестерова', serviceQuery: 'консультация невролога' } } }, booking);
+    session.patient = PATIENT as any;
+    await say('на консультацию невролога к Нестеровой');
+    const r = await say('', 'choice:1');
+    expect(r.text).not.toContain('первичный или повторный');
+    expect(r.text).toContain('Приём: Первичный');
+    expect(session.state.visit).toMatchObject({ id: 102 });
+    expect(r.text).toContain('Подтверждаете запись?');
   });
 });
 

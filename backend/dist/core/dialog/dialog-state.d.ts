@@ -42,7 +42,7 @@ export type Option = {
     label: string;
 } | {
     kind: 'action';
-    action: 'replace' | 'keep_both' | 'other_time';
+    action: 'replace' | 'keep_both' | 'other_time' | 'drop_service' | 'drop_doctor';
     label: string;
 } | {
     kind: 'area';

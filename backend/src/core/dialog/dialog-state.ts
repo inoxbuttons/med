@@ -23,7 +23,8 @@ export type Option =
   | { kind: 'slot'; slot: Slot; label: string }
   | { kind: 'appointment'; appointment: Appointment; label: string }
   | { kind: 'visit'; visit: VisitService; label: string }
-  | { kind: 'action'; action: 'replace' | 'keep_both' | 'other_time'; label: string }
+  /** drop_service / drop_doctor — «услуга у врача» невозможна: записать только к врачу или только на услугу. */
+  | { kind: 'action'; action: 'replace' | 'keep_both' | 'other_time' | 'drop_service' | 'drop_doctor'; label: string }
   | { kind: 'area'; targets: Target[]; aliases: string[]; label: string };
 
 export interface DialogState {

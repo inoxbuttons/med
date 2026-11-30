@@ -6,7 +6,7 @@ import { NluResult } from '../nlu/nlu.service';
 import { Expectation, yesNo } from '../nlu/rule-parser';
 import { ClinicProfile } from '../profile/clinic-profile';
 import { LlmUsage } from '../../llm/llm.types';
-import { parseFlexibleDate } from '../../integrations/shared/date-utils';
+import { parseFlexibleDate, toDateStr } from '../../integrations/shared/date-utils';
 import { normalizeRuPhone } from '../../integrations/shared/phone-utils';
 import { AnswerResult } from './answer.service';
 import { byTime, filterSlots, slotWindow } from './dates';
@@ -16,6 +16,7 @@ import {
   appointmentLabel, choiceButtons, numbered, QuickReply, Reply, shortName, slotLabel, targetLabel, Templates, visitLabel, YES_NO,
 } from './render';
 import { CatalogLookup, resolveTarget } from './target-resolver';
+import { goalTitle, normalizeGoals, prettyQuery } from './dialog-goals';
 import { normalize, sameStem, words } from '../catalog/text';
 import { relevantHits, SearchHit } from '../catalog/catalog-search.service';
 
@@ -58,6 +59,8 @@ interface Turn {
 const MAX_DOCTORS_FOR_SLOTS = 10;
 const MAX_DOCTORS_AT_CLINIC = 40;
 const MAX_SLOT_OPTIONS = 8;
+/** Сколько недель вперёд искать, если на желаемое время всё занято. */
+const WEEKS_AHEAD = 3;
 
 /**
  * Движок диалога (docs/architecture/04-dialog-model.md): реплика → фрейм → требования цели
@@ -90,7 +93,7 @@ export class DialogEngine {
     try {
       reply = await this.process(turn);
       // Модель ответила на замечание/вопрос, а код своего пояснения не дал — её фраза перед ответом шаблона.
-      const said = turn.sayUsed || turn.prefix.length ? undefined : safeSay(turn.frame.say);
+      const said = turn.sayUsed || turn.prefix.length ? undefined : safeSay(turn.frame.say, false);
       if (said) turn.prefix.push(said);
     } catch (err) {
       this.logger.error(`Сессия ${session.id}: ${String((err as Error)?.stack ?? err)}`);
@@ -128,6 +131,8 @@ export class DialogEngine {
 
   private async process(turn: Turn): Promise<Reply> {
     const { frame, state, T } = turn;
+    // Несколько целей: у каждой свой врач/услуга, общие день/клиника — во всех.
+    if (frame.next?.length) normalizeGoals(frame);
     if (frame.entities) frame.entities = await this.withoutRestatedSubject(turn, frame.entities);
     const exp = state.expectation;
     const shown = state.options;
@@ -197,7 +202,16 @@ export class DialogEngine {
       turn.state = turn.session.state = fresh;
     }
     const s = turn.state;
-    if (frame.next?.length) s.queue.push(...frame.next);
+    if (frame.next?.length) {
+      s.queue.push(...frame.next);
+      // Очерёдность объявляет код; фраза модели при нескольких целях не нужна.
+      turn.sayUsed = true;
+      if (s.goal === 'book' && frame.next.every((n) => n.goal === 'book')) {
+        const first = goalTitle(frame.entities ?? {});
+        const list = [first, ...frame.next.map((n) => goalTitle(n.entities ?? {}))];
+        turn.prefix.push(T.t('goalsQueue', { list: list.join(', '), first }));
+      }
+    }
 
     this.mergeEntities(turn, frame.entities ?? {}, frame.edit, frame.unset);
 
@@ -244,6 +258,7 @@ export class DialogEngine {
     turn.state.goal = next.goal ?? null;
     this.mergeEntities(turn, next.entities ?? {});
     turn.prefix.push(reply.text);
+    if (next.goal === 'book') turn.prefix.push(turn.T.t('nextGoal', { what: goalTitle(next.entities ?? {}) }));
     return this.advance(turn, { kind: 'none' });
   }
 
@@ -329,6 +344,13 @@ export class DialogEngine {
         s.visit = o.visit;
         return null;
       case 'action':
+        if (o.action === 'drop_service' || o.action === 'drop_doctor') {
+          delete s.entities[o.action === 'drop_service' ? 'serviceQuery' : 'doctorName'];
+          s.target = undefined;
+          s.visit = undefined;
+          if (!s.goal) s.goal = 'book';
+          return null;
+        }
         if (o.action === 'replace' && s.conflictRef) return this.replaceConflicting(turn);
         s.slot = undefined; // other_time
         s.conflictRef = undefined;
@@ -345,6 +367,8 @@ export class DialogEngine {
           // В отказе уже есть новое пожелание по времени — сразу показать варианты.
           const e = turn.frame.entities ?? {};
           if (e.date || e.dayOfWeek || e.relativeDay || e.time || e.timeOfDay || e.nextWeek || e.clinic || turn.frame.unset?.length) return null;
+          // Впереди ещё цели — не спрашивать «другое время?», а перейти к следующей.
+          if (s.queue.length) return this.finish(turn, { text: turn.T.t('declinedInQueue') });
           s.expectation = { kind: 'yes_no', field: 'proceed' };
           return { text: 'Хорошо, не записываю. Подобрать другое время?', quickReplies: YES_NO };
         }
@@ -360,7 +384,7 @@ export class DialogEngine {
       return null;
     }
     if (exp.kind === 'yes_no' && exp.field === 'proceed') {
-      if (reply === 'no') return this.finish(turn, { text: turn.T.t('thanks') });
+      if (reply === 'no') return this.finish(turn, { text: s.queue.length ? turn.T.t('declinedInQueue') : turn.T.t('thanks') });
       s.goal = 'book';
       return null;
     }
@@ -374,6 +398,10 @@ export class DialogEngine {
     const { T, profile, booking } = turn;
 
     // 1. Кого/что
+    if (!s.target && s.entities.doctorName && s.entities.serviceQuery) {
+      const r = await this.serviceAtDoctor(turn);
+      if (r) return r;
+    }
     if (!s.target) {
       const r = await resolveTarget(s.entities, { clinicNetId: turn.session.clinicNetId, search: this.deps.search, profile });
       if (r.kind === 'missing') return { text: T.t('askTarget') };
@@ -456,7 +484,12 @@ export class DialogEngine {
     const clinicName = wanted.length === 1 ? wanted[0].name : '';
     const clinicId = wanted.length === 1 ? wanted[0].id : undefined;
     const atClinic = (sl: Slot[]) => (ids.size ? sl.filter((x) => ids.has(x.clinicId)) : sl);
-    const prepare = (sl: Slot[], e: FrameEntities) => this.forAge(atClinic(filterSlots(sl, e, now)), s.entities.child);
+    // Прошедшее время сегодня не предлагать, даже если МИС его отдала.
+    const todayStr = toDateStr(now);
+    const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const notPast = (x: Slot) => x.date > todayStr || (x.date === todayStr && x.time >= nowHHMM);
+    const prepare = (sl: Slot[], e: FrameEntities) =>
+      this.forAge(atClinic(filterSlots(sl, e, now)), s.entities.child).filter((x) => notPast(x) && !this.overlapsBooked(turn, x));
     const load = async (mode: 'nearest' | 'day' | 'week', date?: string, cid = clinicId) => this.loadSlots(turn, mode, date, cid);
 
     // Перенос «на другой день»: ближайшие дни после даты переносимой записи.
@@ -464,33 +497,66 @@ export class DialogEngine {
       win.mode = 'week';
       win.date = nextDay(s.excludeDate);
     }
-    let slots = prepare(await load(win.mode, win.date), s.entities);
-    if (s.excludeDate) slots = slots.filter((sl) => sl.date !== s.excludeDate);
+    const notExcluded = (sl: Slot[]) => (s.excludeDate ? sl.filter((x) => x.date !== s.excludeDate) : sl);
+    const { time, timeOfDay } = s.entities;
+    // «Ближайшее» в МИС — первый свободный день и до 5 слотов: с пожеланием по времени смотреть по неделям.
+    let slots = win.mode === 'nearest' && (time || timeOfDay)
+      ? await this.searchAhead(toDateStr(now), (from) => load('week', from), (sl) => notExcluded(prepare(sl, s.entities)))
+      : notExcluded(prepare(await load(win.mode, win.date), s.entities));
 
-    if (s.entities.time && slots.length) {
-      const { exact, near } = byTime(slots, s.entities.time);
-      if (exact) {
+    if (time && slots.length) {
+      const exact = slots.find((x) => x.time === time);
+      if (exact && (win.mode !== 'day' || exact.date === win.date)) {
         // Пациент спросил про другую клинику — ответить на вопрос, а не только показать подтверждение.
         if (clinicName && turn.changed?.includes('clinic')) turn.prefix.push(T.t('clinicHasTime', { clinic: clinicName }));
         s.slot = exact;
         return null;
       }
-      const title = clinicName ? T.t('timeTakenAt', { time: s.entities.time, clinic: clinicName }) : T.t('timeTaken', { time: s.entities.time });
+      const near = byTime(slots.filter((x) => x.date === slots[0].date), time).near;
+      const title = clinicName ? T.t('timeTakenAt', { time, clinic: clinicName }) : T.t('timeTaken', { time });
       return this.offer(turn, title, near.map((sl) => ({ kind: 'slot', slot: sl, label: slotLabel(sl, s.target?.kind === 'speciality') })));
     }
 
-    if (slots.length === 0 && win.mode === 'day') {
-      const day = dayWord(s.entities, win.date!);
-      turn.prefix.push(clinicName ? T.t('noSlotsDayAt', { day, clinic: clinicName }) : T.t('noSlotsDay', { day }));
-      slots = prepare(await load('nearest'), { ...s.entities, now: undefined });
+    // На желаемое (день, время суток, время) всё занято — сказать и показать ближайшее: сначала с тем же
+    // временем суток, потом любое.
+    let nearestTitle = false;
+    if (slots.length === 0) {
+      // Порядок: после желаемого дня → с сегодняшнего (раньше желаемого) — сначала с тем же временем суток, потом любое.
+      const today = toDateStr(now);
+      const from = win.date && win.date > today ? win.date : today;
+      const starts = from > today ? [from, today] : [from];
+      const withTod = { ...s.entities, now: undefined };
+      const tries: Array<[string, FrameEntities, boolean]> = [
+        ...starts.map((d): [string, FrameEntities, boolean] => [d, withTod, false]),
+        ...(timeOfDay ? starts.map((d): [string, FrameEntities, boolean] => [d, { ...withTod, timeOfDay: undefined }, true]) : []),
+      ];
+      let ahead: Slot[] = [];
+      let anyTime = false;
+      for (const [d, e, relaxed] of tries) {
+        ahead = await this.searchAhead(d, (x) => load('week', x), (sl) => notExcluded(prepare(sl, e)));
+        if (ahead.length) {
+          anyTime = relaxed;
+          break;
+        }
+      }
+      if (ahead.length) {
+        const busy = busyText(s.entities, win, clinicName);
+        // «вечером» без дня и вечера нет вообще — одной фразы «Вечером … мест нет» достаточно.
+        if (busy && !(anyTime && win.mode === 'nearest')) turn.prefix.push(busy);
+        if (anyTime) turn.prefix.push(T.t('noTimeOfDayAhead', { tod: capitalize(TOD_WORD[timeOfDay!]) }));
+        slots = ahead;
+        nearestTitle = !!busy || anyTime;
+      }
     }
     if (slots.length === 0 && ids.size) {
       // В названной клинике нет — показать, где есть, и не держаться за эту клинику.
-      const elsewhere = this.forAge(filterSlots(await load('nearest', undefined, null), { ...s.entities, now: undefined }, now), s.entities.child);
+      const relaxed = { ...s.entities, now: undefined, timeOfDay: undefined };
+      const elsewhere = await this.searchAhead(win.date ?? toDateStr(now), (d) => load('week', d, null), (sl) => notExcluded(this.forAge(filterSlots(sl, relaxed, now), s.entities.child)));
       if (elsewhere.length) {
         turn.prefix.push(T.t('noSlotsAt', { clinic: clinicName || s.entities.clinic! }));
         delete s.entities.clinic;
         slots = elsewhere;
+        nearestTitle = true;
       }
     }
     if (slots.length === 0) {
@@ -502,10 +568,22 @@ export class DialogEngine {
     }
 
     const perDoctor = s.target?.kind === 'speciality';
-    const options = (perDoctor ? firstPerDoctor(slots) : slots).slice(0, MAX_SLOT_OPTIONS);
+    // Хотели конкретное время: сначала оно же в ближайшие дни, иначе ближайшее к нему в первый свободный день.
+    const byWish = time ? closestToTime(slots, time) : perDoctor ? firstPerDoctor(slots) : slots;
+    const options = byWish.slice(0, MAX_SLOT_OPTIONS);
     const manyClinics = new Set(options.map((o) => o.clinicId)).size > 1;
     const who = s.target && s.target.kind !== 'speciality' ? targetLabel(s.target) : '';
-    return this.offer(turn, who ? T.t('chooseSlotFor', { who }) : T.t('chooseSlot'), options.map((sl) => ({ kind: 'slot', slot: sl, label: slotLabel(sl, perDoctor, manyClinics) })));
+    const title = nearestTitle ? T.t('chooseNearest') : who ? T.t('chooseSlotFor', { who }) : T.t('chooseSlot');
+    return this.offer(turn, title, options.map((sl) => ({ kind: 'slot', slot: sl, label: slotLabel(sl, perDoctor || !!time, manyClinics) })));
+  }
+
+  /** Неделя за неделей (до 3) от даты: первая неделя, где после фильтра есть слоты. */
+  private async searchAhead(from: string, loadWeek: (date: string) => Promise<Slot[]>, keep: (sl: Slot[]) => Slot[]): Promise<Slot[]> {
+    for (let w = 0; w < WEEKS_AHEAD; w++) {
+      const found = keep(await loadWeek(addDaysStr(from, 7 * w)));
+      if (found.length) return found.sort((a, b) => a.start.localeCompare(b.start));
+    }
+    return [];
   }
 
   /** clinicId: только эта клиника (null — явно во всех). */
@@ -799,6 +877,52 @@ export class DialogEngine {
     return this.finish(turn, { text: turn.T.t('bookFailed', { reason: res.message }) });
   }
 
+  /**
+   * «На УЗИ к Попович» — услуга у конкретного врача. Есть такой тип приёма у врача — записать к нему
+   * с этим типом; врач сам этой специальности — к нему; иначе честно сказать и дать выбор.
+   * null — цель выбрана (или врач не найден однозначно — обычный порядок: врач по фамилии).
+   */
+  private async serviceAtDoctor(turn: Turn): Promise<Reply | null> {
+    const s = turn.state;
+    const { T, profile, booking } = turn;
+    const ctx = { clinicNetId: turn.session.clinicNetId, search: this.deps.search, profile };
+    const doc = await resolveTarget({ doctorName: s.entities.doctorName }, ctx);
+    if (doc.kind !== 'single' || doc.target.kind !== 'doctor') return null;
+    const doctor = doc.target;
+    const query = s.entities.serviceQuery!;
+    const shown = prettyQuery(query);
+
+    if (booking.capabilities().visitServices) {
+      const visits = await booking.visitServices(doctor.doctorId).catch(() => [] as VisitService[]);
+      if (visits.length) {
+        const hits = await this.deps.search.search(turn.session.clinicNetId, query, { kinds: ['service'], limit: 60 });
+        const ids = new Set(relevantHits(hits).map((h) => h.entityId));
+        const match = visits.find((v) => ids.has(String(v.id)));
+        if (match) {
+          s.target = doctor;
+          s.visit = match;
+          return null;
+        }
+      }
+    }
+    const spec = await resolveTarget({ speciality: query }, ctx);
+    if (spec.kind === 'single' && spec.target.kind === 'speciality' && spec.target.doctorIds.includes(doctor.doctorId)) {
+      s.target = doctor;
+      return null;
+    }
+    const name = shortName(doctor.name);
+    return this.offer(turn, T.t('serviceNotAtDoctor', { doctor: doctor.name, speciality: (doctor.speciality ?? 'врач').toLowerCase(), service: shown }), [
+      { kind: 'action', action: 'drop_service', label: T.t('onlyDoctor', { doctor: name }) },
+      { kind: 'action', action: 'drop_doctor', label: T.t('onlyService', { service: shown }) },
+    ]);
+  }
+
+  /** Слот пересекается с записью, сделанной в этом диалоге (вторая цель из той же реплики). */
+  private overlapsBooked(turn: Turn, sl: Slot): boolean {
+    const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+    return (turn.session.booked ?? []).some((b) => b.date === sl.date && Math.abs(toMin(b.time) - toMin(sl.time)) < 30);
+  }
+
   // ── Свободный ответ ───────────────────────────────────────────────────────
 
   private async freeAnswer(turn: Turn): Promise<Reply> {
@@ -967,9 +1091,11 @@ function hasSubject(f: Frame): boolean {
 /** Факты (время, цены, запись) говорит только код — фраза модели с ними отбрасывается. */
 const SAY_FACTS = /\d{1,2}[:.]\d{2}|₽|руб|запис(ала|ал|ываю|ую|ана|ан)(?![а-яё])|запишу|подтвержд|свободн|занят|нет времени|есть время|есть мест|нет мест/i;
 
-export function safeSay(say?: string): string | undefined {
+/** allowQuestion=false: модель поняла запрос, следующий вопрос задаёт код — её вопрос лишний. */
+export function safeSay(say?: string, allowQuestion = true): string | undefined {
   const t = say?.trim();
   if (!t || t.length > 300 || SAY_FACTS.test(t)) return undefined;
+  if (!allowQuestion && t.includes('?')) return undefined;
   return t;
 }
 
@@ -1015,6 +1141,36 @@ function inferGoal(f: Frame): Frame['goal'] {
 
 function lowerFirst(s: string): string {
   return /^(Сегодня|Завтра|Послезавтра)/.test(s) ? s[0].toLowerCase() + s.slice(1) : s;
+}
+
+const TOD_WORD: Record<'morning' | 'afternoon' | 'evening', string> = { morning: 'утром', afternoon: 'днём', evening: 'вечером' };
+
+/** «На завтра утром в клинике «…» свободного времени нет.» — что именно занято; '' — пожеланий не было. */
+function busyText(e: FrameEntities, win: { mode: string; date?: string }, clinic: string): string {
+  const day = win.mode === 'day' && win.date ? `на ${dayWord(e, win.date)}` : win.mode === 'week' && e.nextWeek ? 'на следующей неделе' : '';
+  const when = [day, e.timeOfDay ? TOD_WORD[e.timeOfDay] : '', e.time ? `в ${e.time}` : ''].filter(Boolean).join(' ');
+  if (!when) return '';
+  const text = `${when}${clinic ? ` в клинике «${clinic}»` : ''} свободного времени нет.`;
+  return text[0].toUpperCase() + text.slice(1);
+}
+
+/** Слоты для желаемого времени: то же время в ближайшие дни, затем ближайшие к нему в первый свободный день. */
+function closestToTime(slots: Slot[], time: string): Slot[] {
+  const same = slots.filter((x) => x.time === time).slice(0, 3);
+  const firstDay = slots.filter((x) => x.date === slots[0].date);
+  const near = byTime(firstDay, time).near;
+  const seen = new Set<string>();
+  return [...same, ...near].filter((x) => (seen.has(x.start + x.doctorId) ? false : (seen.add(x.start + x.doctorId), true))).sort((a, b) => a.start.localeCompare(b.start));
+}
+
+function capitalize(t: string): string {
+  return t ? t[0].toUpperCase() + t.slice(1) : t;
+}
+
+function addDaysStr(date: string, n: number): string {
+  const [y, m, d] = date.split('-').map(Number);
+  const r = new Date(y, m - 1, d + n);
+  return `${r.getFullYear()}-${String(r.getMonth() + 1).padStart(2, '0')}-${String(r.getDate()).padStart(2, '0')}`;
 }
 
 function nextDay(date: string): string {

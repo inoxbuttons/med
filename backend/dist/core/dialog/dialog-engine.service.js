@@ -25,11 +25,13 @@ const guards_1 = require("./guards");
 const render_1 = require("./render");
 Object.defineProperty(exports, "shortName", { enumerable: true, get: function () { return render_1.shortName; } });
 const target_resolver_1 = require("./target-resolver");
+const dialog_goals_1 = require("./dialog-goals");
 const text_1 = require("../catalog/text");
 const catalog_search_service_1 = require("../catalog/catalog-search.service");
 const MAX_DOCTORS_FOR_SLOTS = 10;
 const MAX_DOCTORS_AT_CLINIC = 40;
 const MAX_SLOT_OPTIONS = 8;
+const WEEKS_AHEAD = 3;
 let DialogEngine = DialogEngine_1 = class DialogEngine {
     constructor(deps) {
         this.deps = deps;
@@ -53,7 +55,7 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
         let reply;
         try {
             reply = await this.process(turn);
-            const said = turn.sayUsed || turn.prefix.length ? undefined : safeSay(turn.frame.say);
+            const said = turn.sayUsed || turn.prefix.length ? undefined : safeSay(turn.frame.say, false);
             if (said)
                 turn.prefix.push(said);
         }
@@ -89,6 +91,8 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
     }
     async process(turn) {
         const { frame, state, T } = turn;
+        if (frame.next?.length)
+            (0, dialog_goals_1.normalizeGoals)(frame);
         if (frame.entities)
             frame.entities = await this.withoutRestatedSubject(turn, frame.entities);
         const exp = state.expectation;
@@ -146,8 +150,15 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
             turn.state = turn.session.state = fresh;
         }
         const s = turn.state;
-        if (frame.next?.length)
+        if (frame.next?.length) {
             s.queue.push(...frame.next);
+            turn.sayUsed = true;
+            if (s.goal === 'book' && frame.next.every((n) => n.goal === 'book')) {
+                const first = (0, dialog_goals_1.goalTitle)(frame.entities ?? {});
+                const list = [first, ...frame.next.map((n) => (0, dialog_goals_1.goalTitle)(n.entities ?? {}))];
+                turn.prefix.push(T.t('goalsQueue', { list: list.join(', '), first }));
+            }
+        }
         this.mergeEntities(turn, frame.entities ?? {}, frame.edit, frame.unset);
         if (frame.reply === 'yes' && exp.kind === 'confirm' && turn.payload !== 'yes' && (0, rule_parser_1.yesNo)(turn.text) !== 'yes') {
             frame.reply = undefined;
@@ -187,6 +198,8 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
         turn.state.goal = next.goal ?? null;
         this.mergeEntities(turn, next.entities ?? {});
         turn.prefix.push(reply.text);
+        if (next.goal === 'book')
+            turn.prefix.push(turn.T.t('nextGoal', { what: (0, dialog_goals_1.goalTitle)(next.entities ?? {}) }));
         return this.advance(turn, { kind: 'none' });
     }
     async withoutRestatedSubject(turn, e) {
@@ -273,6 +286,14 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
                 s.visit = o.visit;
                 return null;
             case 'action':
+                if (o.action === 'drop_service' || o.action === 'drop_doctor') {
+                    delete s.entities[o.action === 'drop_service' ? 'serviceQuery' : 'doctorName'];
+                    s.target = undefined;
+                    s.visit = undefined;
+                    if (!s.goal)
+                        s.goal = 'book';
+                    return null;
+                }
                 if (o.action === 'replace' && s.conflictRef)
                     return this.replaceConflicting(turn);
                 s.slot = undefined;
@@ -289,6 +310,8 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
                     const e = turn.frame.entities ?? {};
                     if (e.date || e.dayOfWeek || e.relativeDay || e.time || e.timeOfDay || e.nextWeek || e.clinic || turn.frame.unset?.length)
                         return null;
+                    if (s.queue.length)
+                        return this.finish(turn, { text: turn.T.t('declinedInQueue') });
                     s.expectation = { kind: 'yes_no', field: 'proceed' };
                     return { text: 'Хорошо, не записываю. Подобрать другое время?', quickReplies: render_1.YES_NO };
                 }
@@ -308,7 +331,7 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
         }
         if (exp.kind === 'yes_no' && exp.field === 'proceed') {
             if (reply === 'no')
-                return this.finish(turn, { text: turn.T.t('thanks') });
+                return this.finish(turn, { text: s.queue.length ? turn.T.t('declinedInQueue') : turn.T.t('thanks') });
             s.goal = 'book';
             return null;
         }
@@ -317,6 +340,11 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
     async book(turn) {
         const s = turn.state;
         const { T, profile, booking } = turn;
+        if (!s.target && s.entities.doctorName && s.entities.serviceQuery) {
+            const r = await this.serviceAtDoctor(turn);
+            if (r)
+                return r;
+        }
         if (!s.target) {
             const r = await (0, target_resolver_1.resolveTarget)(s.entities, { clinicNetId: turn.session.clinicNetId, search: this.deps.search, profile });
             if (r.kind === 'missing')
@@ -398,37 +426,69 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
         const clinicName = wanted.length === 1 ? wanted[0].name : '';
         const clinicId = wanted.length === 1 ? wanted[0].id : undefined;
         const atClinic = (sl) => (ids.size ? sl.filter((x) => ids.has(x.clinicId)) : sl);
-        const prepare = (sl, e) => this.forAge(atClinic((0, dates_1.filterSlots)(sl, e, now)), s.entities.child);
+        const todayStr = (0, date_utils_1.toDateStr)(now);
+        const nowHHMM = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+        const notPast = (x) => x.date > todayStr || (x.date === todayStr && x.time >= nowHHMM);
+        const prepare = (sl, e) => this.forAge(atClinic((0, dates_1.filterSlots)(sl, e, now)), s.entities.child).filter((x) => notPast(x) && !this.overlapsBooked(turn, x));
         const load = async (mode, date, cid = clinicId) => this.loadSlots(turn, mode, date, cid);
         if (s.excludeDate && win.mode === 'nearest') {
             win.mode = 'week';
             win.date = nextDay(s.excludeDate);
         }
-        let slots = prepare(await load(win.mode, win.date), s.entities);
-        if (s.excludeDate)
-            slots = slots.filter((sl) => sl.date !== s.excludeDate);
-        if (s.entities.time && slots.length) {
-            const { exact, near } = (0, dates_1.byTime)(slots, s.entities.time);
-            if (exact) {
+        const notExcluded = (sl) => (s.excludeDate ? sl.filter((x) => x.date !== s.excludeDate) : sl);
+        const { time, timeOfDay } = s.entities;
+        let slots = win.mode === 'nearest' && (time || timeOfDay)
+            ? await this.searchAhead((0, date_utils_1.toDateStr)(now), (from) => load('week', from), (sl) => notExcluded(prepare(sl, s.entities)))
+            : notExcluded(prepare(await load(win.mode, win.date), s.entities));
+        if (time && slots.length) {
+            const exact = slots.find((x) => x.time === time);
+            if (exact && (win.mode !== 'day' || exact.date === win.date)) {
                 if (clinicName && turn.changed?.includes('clinic'))
                     turn.prefix.push(T.t('clinicHasTime', { clinic: clinicName }));
                 s.slot = exact;
                 return null;
             }
-            const title = clinicName ? T.t('timeTakenAt', { time: s.entities.time, clinic: clinicName }) : T.t('timeTaken', { time: s.entities.time });
+            const near = (0, dates_1.byTime)(slots.filter((x) => x.date === slots[0].date), time).near;
+            const title = clinicName ? T.t('timeTakenAt', { time, clinic: clinicName }) : T.t('timeTaken', { time });
             return this.offer(turn, title, near.map((sl) => ({ kind: 'slot', slot: sl, label: (0, render_1.slotLabel)(sl, s.target?.kind === 'speciality') })));
         }
-        if (slots.length === 0 && win.mode === 'day') {
-            const day = dayWord(s.entities, win.date);
-            turn.prefix.push(clinicName ? T.t('noSlotsDayAt', { day, clinic: clinicName }) : T.t('noSlotsDay', { day }));
-            slots = prepare(await load('nearest'), { ...s.entities, now: undefined });
+        let nearestTitle = false;
+        if (slots.length === 0) {
+            const today = (0, date_utils_1.toDateStr)(now);
+            const from = win.date && win.date > today ? win.date : today;
+            const starts = from > today ? [from, today] : [from];
+            const withTod = { ...s.entities, now: undefined };
+            const tries = [
+                ...starts.map((d) => [d, withTod, false]),
+                ...(timeOfDay ? starts.map((d) => [d, { ...withTod, timeOfDay: undefined }, true]) : []),
+            ];
+            let ahead = [];
+            let anyTime = false;
+            for (const [d, e, relaxed] of tries) {
+                ahead = await this.searchAhead(d, (x) => load('week', x), (sl) => notExcluded(prepare(sl, e)));
+                if (ahead.length) {
+                    anyTime = relaxed;
+                    break;
+                }
+            }
+            if (ahead.length) {
+                const busy = busyText(s.entities, win, clinicName);
+                if (busy && !(anyTime && win.mode === 'nearest'))
+                    turn.prefix.push(busy);
+                if (anyTime)
+                    turn.prefix.push(T.t('noTimeOfDayAhead', { tod: capitalize(TOD_WORD[timeOfDay]) }));
+                slots = ahead;
+                nearestTitle = !!busy || anyTime;
+            }
         }
         if (slots.length === 0 && ids.size) {
-            const elsewhere = this.forAge((0, dates_1.filterSlots)(await load('nearest', undefined, null), { ...s.entities, now: undefined }, now), s.entities.child);
+            const relaxed = { ...s.entities, now: undefined, timeOfDay: undefined };
+            const elsewhere = await this.searchAhead(win.date ?? (0, date_utils_1.toDateStr)(now), (d) => load('week', d, null), (sl) => notExcluded(this.forAge((0, dates_1.filterSlots)(sl, relaxed, now), s.entities.child)));
             if (elsewhere.length) {
                 turn.prefix.push(T.t('noSlotsAt', { clinic: clinicName || s.entities.clinic }));
                 delete s.entities.clinic;
                 slots = elsewhere;
+                nearestTitle = true;
             }
         }
         if (slots.length === 0) {
@@ -438,10 +498,20 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
             return this.finish(turn, { text: T.t('noSlots') });
         }
         const perDoctor = s.target?.kind === 'speciality';
-        const options = (perDoctor ? firstPerDoctor(slots) : slots).slice(0, MAX_SLOT_OPTIONS);
+        const byWish = time ? closestToTime(slots, time) : perDoctor ? firstPerDoctor(slots) : slots;
+        const options = byWish.slice(0, MAX_SLOT_OPTIONS);
         const manyClinics = new Set(options.map((o) => o.clinicId)).size > 1;
         const who = s.target && s.target.kind !== 'speciality' ? (0, render_1.targetLabel)(s.target) : '';
-        return this.offer(turn, who ? T.t('chooseSlotFor', { who }) : T.t('chooseSlot'), options.map((sl) => ({ kind: 'slot', slot: sl, label: (0, render_1.slotLabel)(sl, perDoctor, manyClinics) })));
+        const title = nearestTitle ? T.t('chooseNearest') : who ? T.t('chooseSlotFor', { who }) : T.t('chooseSlot');
+        return this.offer(turn, title, options.map((sl) => ({ kind: 'slot', slot: sl, label: (0, render_1.slotLabel)(sl, perDoctor || !!time, manyClinics) })));
+    }
+    async searchAhead(from, loadWeek, keep) {
+        for (let w = 0; w < WEEKS_AHEAD; w++) {
+            const found = keep(await loadWeek(addDaysStr(from, 7 * w)));
+            if (found.length)
+                return found.sort((a, b) => a.start.localeCompare(b.start));
+        }
+        return [];
     }
     async loadSlots(turn, mode, date, clinicId) {
         const t = turn.state.target;
@@ -728,6 +798,44 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
         }
         return this.finish(turn, { text: turn.T.t('bookFailed', { reason: res.message }) });
     }
+    async serviceAtDoctor(turn) {
+        const s = turn.state;
+        const { T, profile, booking } = turn;
+        const ctx = { clinicNetId: turn.session.clinicNetId, search: this.deps.search, profile };
+        const doc = await (0, target_resolver_1.resolveTarget)({ doctorName: s.entities.doctorName }, ctx);
+        if (doc.kind !== 'single' || doc.target.kind !== 'doctor')
+            return null;
+        const doctor = doc.target;
+        const query = s.entities.serviceQuery;
+        const shown = (0, dialog_goals_1.prettyQuery)(query);
+        if (booking.capabilities().visitServices) {
+            const visits = await booking.visitServices(doctor.doctorId).catch(() => []);
+            if (visits.length) {
+                const hits = await this.deps.search.search(turn.session.clinicNetId, query, { kinds: ['service'], limit: 60 });
+                const ids = new Set((0, catalog_search_service_1.relevantHits)(hits).map((h) => h.entityId));
+                const match = visits.find((v) => ids.has(String(v.id)));
+                if (match) {
+                    s.target = doctor;
+                    s.visit = match;
+                    return null;
+                }
+            }
+        }
+        const spec = await (0, target_resolver_1.resolveTarget)({ speciality: query }, ctx);
+        if (spec.kind === 'single' && spec.target.kind === 'speciality' && spec.target.doctorIds.includes(doctor.doctorId)) {
+            s.target = doctor;
+            return null;
+        }
+        const name = (0, render_1.shortName)(doctor.name);
+        return this.offer(turn, T.t('serviceNotAtDoctor', { doctor: doctor.name, speciality: (doctor.speciality ?? 'врач').toLowerCase(), service: shown }), [
+            { kind: 'action', action: 'drop_service', label: T.t('onlyDoctor', { doctor: name }) },
+            { kind: 'action', action: 'drop_doctor', label: T.t('onlyService', { service: shown }) },
+        ]);
+    }
+    overlapsBooked(turn, sl) {
+        const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+        return (turn.session.booked ?? []).some((b) => b.date === sl.date && Math.abs(toMin(b.time) - toMin(sl.time)) < 30);
+    }
     async freeAnswer(turn) {
         turn.sayUsed = true;
         if (!turn.text)
@@ -888,9 +996,11 @@ function hasSubject(f) {
     return !!(e.doctorName || e.speciality || e.serviceQuery || e.symptom);
 }
 const SAY_FACTS = /\d{1,2}[:.]\d{2}|₽|руб|запис(ала|ал|ываю|ую|ана|ан)(?![а-яё])|запишу|подтвержд|свободн|занят|нет времени|есть время|есть мест|нет мест/i;
-function safeSay(say) {
+function safeSay(say, allowQuestion = true) {
     const t = say?.trim();
     if (!t || t.length > 300 || SAY_FACTS.test(t))
+        return undefined;
+    if (!allowQuestion && t.includes('?'))
         return undefined;
     return t;
 }
@@ -935,6 +1045,30 @@ function inferGoal(f) {
 }
 function lowerFirst(s) {
     return /^(Сегодня|Завтра|Послезавтра)/.test(s) ? s[0].toLowerCase() + s.slice(1) : s;
+}
+const TOD_WORD = { morning: 'утром', afternoon: 'днём', evening: 'вечером' };
+function busyText(e, win, clinic) {
+    const day = win.mode === 'day' && win.date ? `на ${dayWord(e, win.date)}` : win.mode === 'week' && e.nextWeek ? 'на следующей неделе' : '';
+    const when = [day, e.timeOfDay ? TOD_WORD[e.timeOfDay] : '', e.time ? `в ${e.time}` : ''].filter(Boolean).join(' ');
+    if (!when)
+        return '';
+    const text = `${when}${clinic ? ` в клинике «${clinic}»` : ''} свободного времени нет.`;
+    return text[0].toUpperCase() + text.slice(1);
+}
+function closestToTime(slots, time) {
+    const same = slots.filter((x) => x.time === time).slice(0, 3);
+    const firstDay = slots.filter((x) => x.date === slots[0].date);
+    const near = (0, dates_1.byTime)(firstDay, time).near;
+    const seen = new Set();
+    return [...same, ...near].filter((x) => (seen.has(x.start + x.doctorId) ? false : (seen.add(x.start + x.doctorId), true))).sort((a, b) => a.start.localeCompare(b.start));
+}
+function capitalize(t) {
+    return t ? t[0].toUpperCase() + t.slice(1) : t;
+}
+function addDaysStr(date, n) {
+    const [y, m, d] = date.split('-').map(Number);
+    const r = new Date(y, m - 1, d + n);
+    return `${r.getFullYear()}-${String(r.getMonth() + 1).padStart(2, '0')}-${String(r.getDate()).padStart(2, '0')}`;
 }
 function nextDay(date) {
     const [y, m, d] = date.split('-').map(Number);

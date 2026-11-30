@@ -46,6 +46,7 @@ export declare class DialogEngine {
     private onReply;
     private book;
     private pickSlot;
+    private searchAhead;
     private loadSlots;
     private forAge;
     private referral;
@@ -59,6 +60,8 @@ export declare class DialogEngine {
     private changeAppointment;
     private doCancel;
     private doReschedule;
+    private serviceAtDoctor;
+    private overlapsBooked;
     private freeAnswer;
     private offer;
     private askPatientData;
@@ -73,7 +76,7 @@ export declare class DialogEngine {
     private now;
 }
 export declare function payloadFrame(payload?: string): Frame | null;
-export declare function safeSay(say?: string): string | undefined;
+export declare function safeSay(say?: string, allowQuestion?: boolean): string | undefined;
 export declare function matchClinics<C extends {
     name: string;
     address: string | null;
