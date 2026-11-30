@@ -449,7 +449,9 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
                 return null;
             }
             const near = (0, dates_1.byTime)(slots.filter((x) => x.date === slots[0].date), time).near;
-            const title = clinicName ? T.t('timeTakenAt', { time, clinic: clinicName }) : T.t('timeTaken', { time });
+            const hours = await this.timeVsHours(turn, time, slots[0].date, clinicId);
+            const key = { closed: 'timeClosed', busy: 'timeTaken', unknown: 'timeNoFree' }[hours];
+            const title = clinicName ? T.t(`${key}At`, { time, clinic: clinicName }) : T.t(key, { time });
             return this.offer(turn, title, near.map((sl) => ({ kind: 'slot', slot: sl, label: (0, render_1.slotLabel)(sl, s.target?.kind === 'speciality') })));
         }
         let nearestTitle = false;
@@ -504,6 +506,16 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
         const who = s.target && s.target.kind !== 'speciality' ? (0, render_1.targetLabel)(s.target) : '';
         const title = nearestTitle ? T.t('chooseNearest') : who ? T.t('chooseSlotFor', { who }) : T.t('chooseSlot');
         return this.offer(turn, title, options.map((sl) => ({ kind: 'slot', slot: sl, label: (0, render_1.slotLabel)(sl, perDoctor || !!time, manyClinics) })));
+    }
+    async timeVsHours(turn, time, date, clinicId) {
+        const t = turn.state.target;
+        if (!t || !turn.booking.workingHours)
+            return 'unknown';
+        const q = t.kind === 'service' ? { serviceId: t.serviceId } : { doctorIds: t.kind === 'doctor' ? [t.doctorId] : t.doctorIds.slice(0, MAX_DOCTORS_AT_CLINIC) };
+        const hours = await turn.booking.workingHours({ ...q, clinicId, date }).catch(() => null);
+        if (!hours?.length)
+            return 'unknown';
+        return hours.some((h) => time >= h.start && time < h.end) ? 'busy' : 'closed';
     }
     async searchAhead(from, loadWeek, keep) {
         for (let w = 0; w < WEEKS_AHEAD; w++) {

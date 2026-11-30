@@ -81,6 +81,10 @@ function fakeBooking(over: Partial<BookingPort> = {}): BookingPort & { calls: Re
       else if (s.length) s = s.filter((x) => x.date === s.sort((a, b) => a.start.localeCompare(b.start))[0].date);
       return s.sort((a, b) => a.start.localeCompare(b.start));
     },
+    // Часы приёма у всех: 09:00–13:00 и 14:00–18:00 (перерыв 13–14).
+    async workingHours() {
+      return [3, 4].flatMap((clinicId) => [{ clinicId, start: '09:00', end: '13:00' }, { clinicId, start: '14:00', end: '18:00' }]);
+    },
     async visitServices(doctorId) {
       return doctorId === 10
         ? [
@@ -713,6 +717,27 @@ describe('DialogEngine: желаемое время занято — ближа�
     const r = await run('к Нестеровой завтра в 12:00', { relativeDay: 'tomorrow', time: '12:00' });
     expect(r.text).toContain('В 12:00 уже занято');
     expect(r.text).toContain('14:30');
+  });
+
+  it('«завтра в 7:00» — до начала приёма: «приёма нет», а не «занято»', async () => {
+    const r = await run('к Нестеровой завтра в 7 утра', { relativeDay: 'tomorrow', time: '07:00' });
+    expect(r.text).toContain('В 07:00 приёма нет. Ближайшее свободное время:');
+    expect(r.text).not.toContain('занято');
+    expect(r.text).toContain('14:30');
+  });
+
+  it('«завтра в 13:30» — перерыв: «приёма нет»', async () => {
+    const r = await run('к Нестеровой завтра в 13:30', { relativeDay: 'tomorrow', time: '13:30' });
+    expect(r.text).toContain('В 13:30 приёма нет.');
+  });
+
+  it('МИС без часов приёма — нейтрально «свободного времени нет»', async () => {
+    const booking = fakeBooking();
+    delete (booking as any).workingHours;
+    const { say, session } = setup({ 'к Нестеровой завтра в 7 утра': { goal: 'book', entities: { doctorName: 'Нестерова', relativeDay: 'tomorrow', time: '07:00' } } }, booking);
+    session.patient = PATIENT as any;
+    const r = await say('к Нестеровой завтра в 7 утра');
+    expect(r.text).toContain('В 07:00 свободного времени нет. Ближайшее свободное время:');
   });
 
   it('«в субботу утром»: есть — без лишних сообщений', async () => {

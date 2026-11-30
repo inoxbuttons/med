@@ -1,5 +1,10 @@
 import { ActionResult, Appointment, BookingOutcome, BookingRequest, OperatorRequestInput, PatientIdentity, ServiceId, Slot, SlotQuery, VisitService } from '../domain';
 export type MisKind = 'local' | 'medflex' | 'infoclinica';
+export interface WorkingInterval {
+    clinicId: number;
+    start: string;
+    end: string;
+}
 export interface BookingCapabilities {
     serviceBooking: boolean;
     visitServices: boolean;
@@ -13,6 +18,12 @@ export interface BookingPort {
     readonly clinicNetId: number;
     capabilities(): BookingCapabilities;
     findSlots(query: SlotQuery): Promise<Slot[]>;
+    workingHours?(query: {
+        doctorIds?: number[];
+        serviceId?: ServiceId;
+        clinicId?: number;
+        date: string;
+    }): Promise<WorkingInterval[]>;
     visitServices(doctorId: number, clinicId?: number): Promise<VisitService[]>;
     book(request: BookingRequest): Promise<BookingOutcome>;
     cancel(appointmentRef: string, patient: PatientIdentity): Promise<ActionResult>;

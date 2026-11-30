@@ -167,6 +167,24 @@ let LocalDbService = LocalDbService_1 = class LocalDbService {
             })),
         }));
     }
+    async workingIntervals(q) {
+        const [y, m, d] = q.date.split('-').map(Number);
+        const js = new Date(y, m - 1, d).getDay();
+        const dayOfWeek = js === 0 ? 7 : js;
+        const clinic = q.clinicId ? { clinicId: q.clinicId } : {};
+        const rows = q.serviceId !== undefined
+            ? await this.serviceWorkingHoursRepo.find({ where: { serviceId: q.serviceId, dayOfWeek, isActive: true, ...clinic } })
+            : q.doctorIds?.length
+                ? await this.workingHoursRepo.find({ where: { doctorId: (0, typeorm_2.In)(q.doctorIds), dayOfWeek, isActive: true, ...clinic } })
+                : [];
+        const hm = (t) => t.slice(0, 5);
+        return rows.flatMap((r) => r.breakStart && r.breakEnd
+            ? [
+                { clinicId: r.clinicId, start: hm(r.startTime), end: hm(r.breakStart) },
+                { clinicId: r.clinicId, start: hm(r.breakEnd), end: hm(r.endTime) },
+            ]
+            : [{ clinicId: r.clinicId, start: hm(r.startTime), end: hm(r.endTime) }]);
+    }
     async getAvailableSlots(params) {
         const { doctorId, serviceId, clinicId } = params;
         const mode = params.mode ?? 'nearest';

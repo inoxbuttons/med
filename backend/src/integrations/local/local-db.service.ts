@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Between, ILike, Repository } from 'typeorm';
+import { Between, ILike, In, Repository } from 'typeorm';
 import { Clinic } from '../../database/entities/clinic.entity';
 import { Doctor } from '../../database/entities/doctor.entity';
 import { DoctorLocation } from '../../database/entities/doctor-location.entity';
@@ -269,6 +269,29 @@ export class LocalDbService {
   }
 
   // ── Slots ──────────────────────────────────────────────────────────────────
+
+  /** Часы приёма врачей/услуги на дату без перерывов: [{clinicId, start, end}], HH:MM. */
+  async workingIntervals(q: { doctorIds?: number[]; serviceId?: number; clinicId?: number; date: string }): Promise<Array<{ clinicId: number; start: string; end: string }>> {
+    const [y, m, d] = q.date.split('-').map(Number);
+    const js = new Date(y, m - 1, d).getDay();
+    const dayOfWeek = js === 0 ? 7 : js;
+    const clinic = q.clinicId ? { clinicId: q.clinicId } : {};
+    const rows: Array<{ clinicId: number; startTime: string; endTime: string; breakStart: string | null; breakEnd: string | null }> =
+      q.serviceId !== undefined
+        ? await this.serviceWorkingHoursRepo.find({ where: { serviceId: q.serviceId, dayOfWeek, isActive: true, ...clinic } })
+        : q.doctorIds?.length
+          ? await this.workingHoursRepo.find({ where: { doctorId: In(q.doctorIds), dayOfWeek, isActive: true, ...clinic } })
+          : [];
+    const hm = (t: string) => t.slice(0, 5);
+    return rows.flatMap((r) =>
+      r.breakStart && r.breakEnd
+        ? [
+            { clinicId: r.clinicId, start: hm(r.startTime), end: hm(r.breakStart) },
+            { clinicId: r.clinicId, start: hm(r.breakEnd), end: hm(r.endTime) },
+          ]
+        : [{ clinicId: r.clinicId, start: hm(r.startTime), end: hm(r.endTime) }],
+    );
+  }
 
   async getAvailableSlots(params: {
     doctorId?: number;

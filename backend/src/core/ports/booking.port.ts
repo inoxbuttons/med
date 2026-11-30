@@ -13,6 +13,13 @@ import {
 
 export type MisKind = 'local' | 'medflex' | 'infoclinica';
 
+/** Интервал приёма в день: [start, end), HH:MM. */
+export interface WorkingInterval {
+  clinicId: number;
+  start: string;
+  end: string;
+}
+
 /**
  * Что умеет конкретная МИС. Ядро решает по этим флагам, а не по названию МИС.
  */
@@ -43,6 +50,12 @@ export interface BookingPort {
 
   /** Свободные слоты, отсортированы по времени. */
   findSlots(query: SlotQuery): Promise<Slot[]>;
+
+  /**
+   * Часы приёма на дату (без перерывов), HH:MM. Нужны, чтобы отличать «в 7:00 приёма нет» от
+   * «в 7:00 занято». Нет метода — МИС часы не сообщает.
+   */
+  workingHours?(query: { doctorIds?: number[]; serviceId?: ServiceId; clinicId?: number; date: string }): Promise<WorkingInterval[]>;
 
   /** Услуги приёма врача (первичный/повторный). Пусто, если МИС не поддерживает. */
   visitServices(doctorId: number, clinicId?: number): Promise<VisitService[]>;

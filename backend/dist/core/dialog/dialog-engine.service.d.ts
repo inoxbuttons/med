@@ -46,6 +46,7 @@ export declare class DialogEngine {
     private onReply;
     private book;
     private pickSlot;
+    private timeVsHours;
     private searchAhead;
     private loadSlots;
     private forAge;

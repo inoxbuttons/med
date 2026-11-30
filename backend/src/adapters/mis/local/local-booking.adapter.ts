@@ -5,11 +5,12 @@ import {
   BookingRequest,
   OperatorRequestInput,
   PatientIdentity,
+  ServiceId,
   Slot,
   SlotQuery,
   VisitService,
 } from '../../../core/domain';
-import { BookingCapabilities, BookingPort } from '../../../core/ports';
+import { BookingCapabilities, BookingPort, WorkingInterval } from '../../../core/ports';
 import type { LocalDbService } from '../../../integrations/local/local-db.service';
 import { appointmentFromCancellable, slotsFromGroups } from '../shared/mapping';
 import { createOperatorRequest } from '../shared/operator-requests';
@@ -66,6 +67,12 @@ export class LocalBookingAdapter implements BookingPort {
     const inNet = groups.filter((g) => netIds.has(g.clinicId));
     if (!q.doctorId) return slotsFromGroups(inNet, { serviceId });
     return slotsFromGroups(inNet, { doctorId: q.doctorId, doctorName: await this.catalog.doctorName(q.doctorId) });
+  }
+
+  async workingHours(q: { doctorIds?: number[]; serviceId?: ServiceId; clinicId?: number; date: string }): Promise<WorkingInterval[]> {
+    const netIds = await this.catalog.clinicIds();
+    const rows = await this.local.workingIntervals({ ...q, serviceId: q.serviceId !== undefined ? Number(q.serviceId) : undefined });
+    return rows.filter((r) => netIds.has(r.clinicId));
   }
 
   async visitServices(doctorId: number, clinicId?: number): Promise<VisitService[]> {

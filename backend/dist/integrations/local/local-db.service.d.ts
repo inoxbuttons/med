@@ -100,6 +100,16 @@ export declare class LocalDbService {
     getClinics(clinicNetId?: number): Promise<ClinicInfo[]>;
     findDoctors(speciality: string, clinicId?: number, clinicNetId?: number): Promise<DoctorInfo[]>;
     findServices(query: string, clinicId?: number, clinicNetId?: number): Promise<ServiceInfo[]>;
+    workingIntervals(q: {
+        doctorIds?: number[];
+        serviceId?: number;
+        clinicId?: number;
+        date: string;
+    }): Promise<Array<{
+        clinicId: number;
+        start: string;
+        end: string;
+    }>>;
     getAvailableSlots(params: {
         doctorId?: number;
         serviceId?: number;

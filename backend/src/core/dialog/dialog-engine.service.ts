@@ -513,7 +513,10 @@ export class DialogEngine {
         return null;
       }
       const near = byTime(slots.filter((x) => x.date === slots[0].date), time).near;
-      const title = clinicName ? T.t('timeTakenAt', { time, clinic: clinicName }) : T.t('timeTaken', { time });
+      // «В 7:00 приёма нет» (вне часов / перерыв) ≠ «в 12:00 занято»; МИС без часов — нейтрально.
+      const hours = await this.timeVsHours(turn, time, slots[0].date, clinicId);
+      const key = { closed: 'timeClosed', busy: 'timeTaken', unknown: 'timeNoFree' }[hours];
+      const title = clinicName ? T.t(`${key}At`, { time, clinic: clinicName }) : T.t(key, { time });
       return this.offer(turn, title, near.map((sl) => ({ kind: 'slot', slot: sl, label: slotLabel(sl, s.target?.kind === 'speciality') })));
     }
 
@@ -575,6 +578,16 @@ export class DialogEngine {
     const who = s.target && s.target.kind !== 'speciality' ? targetLabel(s.target) : '';
     const title = nearestTitle ? T.t('chooseNearest') : who ? T.t('chooseSlotFor', { who }) : T.t('chooseSlot');
     return this.offer(turn, title, options.map((sl) => ({ kind: 'slot', slot: sl, label: slotLabel(sl, perDoctor || !!time, manyClinics) })));
+  }
+
+  /** Названное время относительно часов приёма цели на дату: вне часов / в часах (значит, занято) / неизвестно. */
+  private async timeVsHours(turn: Turn, time: string, date: string, clinicId?: number): Promise<'closed' | 'busy' | 'unknown'> {
+    const t = turn.state.target;
+    if (!t || !turn.booking.workingHours) return 'unknown';
+    const q = t.kind === 'service' ? { serviceId: t.serviceId } : { doctorIds: t.kind === 'doctor' ? [t.doctorId] : t.doctorIds.slice(0, MAX_DOCTORS_AT_CLINIC) };
+    const hours = await turn.booking.workingHours({ ...q, clinicId, date }).catch(() => null);
+    if (!hours?.length) return 'unknown';
+    return hours.some((h) => time >= h.start && time < h.end) ? 'busy' : 'closed';
   }
 
   /** Неделя за неделей (до 3) от даты: первая неделя, где после фильтра есть слоты. */

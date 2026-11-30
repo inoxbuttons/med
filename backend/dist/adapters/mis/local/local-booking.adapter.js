@@ -49,6 +49,11 @@ class LocalBookingAdapter {
             return (0, mapping_1.slotsFromGroups)(inNet, { serviceId });
         return (0, mapping_1.slotsFromGroups)(inNet, { doctorId: q.doctorId, doctorName: await this.catalog.doctorName(q.doctorId) });
     }
+    async workingHours(q) {
+        const netIds = await this.catalog.clinicIds();
+        const rows = await this.local.workingIntervals({ ...q, serviceId: q.serviceId !== undefined ? Number(q.serviceId) : undefined });
+        return rows.filter((r) => netIds.has(r.clinicId));
+    }
     async visitServices(doctorId, clinicId) {
         return this.local.findDoctorConsultationServices(doctorId, clinicId, this.clinicNetId);
     }
