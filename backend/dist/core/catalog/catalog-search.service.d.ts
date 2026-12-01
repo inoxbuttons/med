@@ -45,6 +45,7 @@ export declare function relevance(h: SearchHit): number;
 export declare function relevantHits(hits: SearchHit[]): SearchHit[];
 export declare function rerankScore(h: SearchHit): number;
 export declare function rerankedHits(hits: SearchHit[]): SearchHit[] | null;
+export declare function rerankDoc(h: SearchHit): string;
 export declare function decide(query: string, hits: SearchHit[], maxChoice?: number): SearchDecision;
 export declare class CatalogSearch {
     private readonly db;

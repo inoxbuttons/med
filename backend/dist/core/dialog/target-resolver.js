@@ -67,8 +67,9 @@ async function resolveSpeciality(query, child, ctx) {
     const doctorIds = [...new Set(relevant.flatMap((h) => h.meta.doctorIds ?? []))];
     if (doctorIds.length === 0)
         return null;
+    const clinicIds = [...new Set(relevant.flatMap((h) => h.meta.clinicIds ?? []))];
     const title = capitalize(child && !CHILD.test(query) ? `детский ${query}` : query);
-    return { kind: 'single', target: { kind: 'speciality', title, doctorIds } };
+    return { kind: 'single', target: { kind: 'speciality', title, doctorIds, clinicIds } };
 }
 function symptomSpeciality(symptom, profile) {
     const s = symptom.toLowerCase();
@@ -111,7 +112,7 @@ function singleFirst(hits, query) {
         .map((x) => x.h);
 }
 function doctorTarget(h) {
-    return { kind: 'doctor', doctorId: Number(h.entityId), name: h.title, speciality: h.meta.speciality };
+    return { kind: 'doctor', doctorId: Number(h.entityId), name: h.title, speciality: h.meta.speciality, clinicIds: h.meta.clinicIds };
 }
 function serviceTarget(h) {
     const id = /^\d+$/.test(h.entityId) ? Number(h.entityId) : h.entityId;

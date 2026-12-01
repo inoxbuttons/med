@@ -34,7 +34,7 @@ cases:
   - { q: днк тест, kind: service, tag: abbr, expect: ['Геномикс', 'ДНК', 'генети'] }
 
   # ── Разговорно ─────────────────────────────────────────────────────────
-  - { q: узи щитовидки, kind: service, tag: colloquial, expect: ['щитовидной'] }
+  - { q: узи щитовидки, kind: service, tag: colloquial, expect: ['щитовидной'], reject: ['^Пункция'] }
   - { q: узи вен на ногах, kind: service, tag: colloquial, expect: ['вен нижн'] }
   - { q: гастроскопия, kind: service, tag: colloquial, expect: ['гастроскоп'] }
   - { q: кардиограмма, kind: service, tag: colloquial, expect: ['электрокардиограм', 'Электрокардиография'] }

@@ -64,6 +64,9 @@ export declare class DialogEngine {
     private serviceAtDoctor;
     private overlapsBooked;
     private freeAnswer;
+    private netClinics;
+    private targetOptions;
+    private askClinic;
     private offer;
     private askPatientData;
     private missingPatientFields;

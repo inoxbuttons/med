@@ -1,4 +1,4 @@
-import { Appointment, PatientData, ServiceId, Slot, VisitService } from '../domain';
+import { Appointment, Clinic, PatientData, ServiceId, Slot, VisitService } from '../domain';
 import { Frame, FrameEntities, Goal } from '../nlu/frame';
 import { Expectation } from '../nlu/rule-parser';
 export type Target = {
@@ -6,10 +6,12 @@ export type Target = {
     doctorId: number;
     name: string;
     speciality?: string;
+    clinicIds?: number[];
 } | {
     kind: 'speciality';
     title: string;
     doctorIds: number[];
+    clinicIds?: number[];
 } | {
     kind: 'service';
     serviceId: ServiceId;
@@ -42,7 +44,11 @@ export type Option = {
     label: string;
 } | {
     kind: 'action';
-    action: 'replace' | 'keep_both' | 'other_time' | 'drop_service' | 'drop_doctor';
+    action: 'replace' | 'keep_both' | 'other_time' | 'drop_service' | 'drop_doctor' | 'any_clinic';
+    label: string;
+} | {
+    kind: 'clinic';
+    clinic: Clinic;
     label: string;
 } | {
     kind: 'area';
@@ -64,6 +70,7 @@ export interface DialogState {
     queue: Frame[];
     offerBooking?: boolean;
     excludeDate?: string;
+    anyClinic?: boolean;
 }
 export interface DialogSession {
     id: string;

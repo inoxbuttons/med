@@ -90,8 +90,9 @@ async function resolveSpeciality(
 
   const doctorIds = [...new Set(relevant.flatMap((h) => (h.meta.doctorIds as number[]) ?? []))];
   if (doctorIds.length === 0) return null;
+  const clinicIds = [...new Set(relevant.flatMap((h) => (h.meta.clinicIds as number[]) ?? []))];
   const title = capitalize(child && !CHILD.test(query) ? `детский ${query}` : query);
-  return { kind: 'single', target: { kind: 'speciality', title, doctorIds } };
+  return { kind: 'single', target: { kind: 'speciality', title, doctorIds, clinicIds } };
 }
 
 export function symptomSpeciality(symptom: string, profile: ClinicProfile): { speciality: string; fallback?: string } | null {
@@ -144,7 +145,7 @@ function singleFirst(hits: SearchHit[], query: string): SearchHit[] {
 }
 
 function doctorTarget(h: SearchHit): Target {
-  return { kind: 'doctor', doctorId: Number(h.entityId), name: h.title, speciality: h.meta.speciality };
+  return { kind: 'doctor', doctorId: Number(h.entityId), name: h.title, speciality: h.meta.speciality, clinicIds: h.meta.clinicIds };
 }
 
 function serviceTarget(h: SearchHit): Target {

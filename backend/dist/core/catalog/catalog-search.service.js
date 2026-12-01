@@ -19,6 +19,7 @@ exports.relevance = relevance;
 exports.relevantHits = relevantHits;
 exports.rerankScore = rerankScore;
 exports.rerankedHits = rerankedHits;
+exports.rerankDoc = rerankDoc;
 exports.decide = decide;
 const common_1 = require("@nestjs/common");
 const typeorm_1 = require("@nestjs/typeorm");
@@ -73,6 +74,10 @@ function rerankedHits(hits) {
     const top = Math.max(...scored.map(rerankScore));
     const floor = Math.max(top - RR_GAP, top * RR_SHARE);
     return scored.filter((h) => rerankScore(h) >= floor).sort((a, b) => rerankScore(b) - rerankScore(a));
+}
+function rerankDoc(h) {
+    const direction = typeof h.meta?.direction === 'string' && h.meta.direction ? ` · ${h.meta.direction}` : '';
+    return `${h.title}${direction}`;
 }
 function decide(query, hits, maxChoice = 8) {
     if (hits.length === 0)
@@ -184,7 +189,7 @@ let CatalogSearch = CatalogSearch_1 = class CatalogSearch {
         if (!services || opts.noRerank || !this.reranker.enabled || hits.length < 2)
             return hits;
         try {
-            const scores = await this.reranker.rerank(query, hits.map((h) => h.searchText || h.title), { clinicNetId });
+            const scores = await this.reranker.rerank(query, hits.map(rerankDoc), { clinicNetId });
             hits.forEach((h, i) => (h.rerank = scores[i]));
             return [...hits].sort((a, b) => rerankScore(b) - rerankScore(a));
         }

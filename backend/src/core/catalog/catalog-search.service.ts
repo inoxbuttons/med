@@ -131,6 +131,15 @@ export function rerankedHits(hits: SearchHit[]): SearchHit[] | null {
   return scored.filter((h) => rerankScore(h) >= floor).sort((a, b) => rerankScore(b) - rerankScore(a));
 }
 
+/**
+ * Что видит реранкер: название и направление, без синонимов индекса. Синонимы из пояснения в скобках
+ * («Пункция щитовидной железы (…УЗИ…)» → «+ ультразвуковое исследование») выдают пункцию за УЗИ.
+ */
+export function rerankDoc(h: SearchHit): string {
+  const direction = typeof h.meta?.direction === 'string' && h.meta.direction ? ` · ${h.meta.direction}` : '';
+  return `${h.title}${direction}`;
+}
+
 /** Решение по выдаче. Вынесено отдельно — настраивается по золотому набору. */
 export function decide(query: string, hits: SearchHit[], maxChoice = 8): SearchDecision {
   if (hits.length === 0) return { kind: 'none', hits: [] };
@@ -264,7 +273,7 @@ export class CatalogSearch {
     const services = opts.kinds.length === 1 && opts.kinds[0] === 'service';
     if (!services || opts.noRerank || !this.reranker.enabled || hits.length < 2) return hits;
     try {
-      const scores = await this.reranker.rerank(query, hits.map((h) => h.searchText || h.title), { clinicNetId });
+      const scores = await this.reranker.rerank(query, hits.map(rerankDoc), { clinicNetId });
       hits.forEach((h, i) => (h.rerank = scores[i]));
       return [...hits].sort((a, b) => rerankScore(b) - rerankScore(a));
     } catch (err) {

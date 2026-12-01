@@ -1,11 +1,12 @@
-import { Appointment, PatientData, ServiceId, Slot, VisitService } from '../domain';
+import { Appointment, Clinic, PatientData, ServiceId, Slot, VisitService } from '../domain';
 import { Frame, FrameEntities, Goal } from '../nlu/frame';
 import { Expectation } from '../nlu/rule-parser';
 
 /** Кого/что ищем: врач, группа врачей одной специальности или услуга. */
 export type Target =
-  | { kind: 'doctor'; doctorId: number; name: string; speciality?: string }
-  | { kind: 'speciality'; title: string; doctorIds: number[] }
+  /** clinicIds — где принимает (из индекса каталога); нет — неизвестно. */
+  | { kind: 'doctor'; doctorId: number; name: string; speciality?: string; clinicIds?: number[] }
+  | { kind: 'speciality'; title: string; doctorIds: number[]; clinicIds?: number[] }
   | {
       kind: 'service';
       serviceId: ServiceId;
@@ -24,7 +25,9 @@ export type Option =
   | { kind: 'appointment'; appointment: Appointment; label: string }
   | { kind: 'visit'; visit: VisitService; label: string }
   /** drop_service / drop_doctor — «услуга у врача» невозможна: записать только к врачу или только на услугу. */
-  | { kind: 'action'; action: 'replace' | 'keep_both' | 'other_time' | 'drop_service' | 'drop_doctor'; label: string }
+  | { kind: 'action'; action: 'replace' | 'keep_both' | 'other_time' | 'drop_service' | 'drop_doctor' | 'any_clinic'; label: string }
+  /** Выбор клиники сети перед временем. */
+  | { kind: 'clinic'; clinic: Clinic; label: string }
   | { kind: 'area'; targets: Target[]; aliases: string[]; label: string };
 
 export interface DialogState {
@@ -48,6 +51,8 @@ export interface DialogState {
   offerBooking?: boolean;
   /** Перенос «на другой день» — не предлагать эту дату. */
   excludeDate?: string;
+  /** Пациент выбрал «любая клиника — ближайшее время»: клинику больше не спрашивать. */
+  anyClinic?: boolean;
 }
 
 export interface DialogSession {
@@ -78,6 +83,7 @@ export function invalidate(state: DialogState, changed: Array<keyof FrameEntitie
     state.target = undefined;
     state.visit = undefined;
     state.hasReferral = undefined;
+    state.anyClinic = undefined;
   }
   if (has('doctorName', 'speciality', 'serviceQuery', 'symptom', 'child', 'date', 'dayOfWeek', 'relativeDay', 'nextWeek', 'time', 'timeOfDay', 'now', 'clinic')) {
     state.slot = undefined;

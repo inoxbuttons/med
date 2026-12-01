@@ -12,6 +12,7 @@ function invalidate(state, changed) {
         state.target = undefined;
         state.visit = undefined;
         state.hasReferral = undefined;
+        state.anyClinic = undefined;
     }
     if (has('doctorName', 'speciality', 'serviceQuery', 'symptom', 'child', 'date', 'dayOfWeek', 'relativeDay', 'nextWeek', 'time', 'timeOfDay', 'now', 'clinic')) {
         state.slot = undefined;

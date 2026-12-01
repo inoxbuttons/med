@@ -272,7 +272,7 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
                     s.target = o.targets[0];
                     return null;
                 }
-                return this.offer(turn, turn.T.t('chooseTarget'), o.targets.slice(0, MAX_SLOT_OPTIONS).map((t) => ({ kind: 'target', target: t, label: (0, render_1.targetLabel)(t) })));
+                return this.offer(turn, turn.T.t('chooseTarget'), await this.targetOptions(turn, o.targets.slice(0, MAX_SLOT_OPTIONS)));
             case 'slot':
                 s.slot = o.slot;
                 if (!s.goal || s.goal === 'info')
@@ -286,7 +286,15 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
             case 'visit':
                 s.visit = o.visit;
                 return null;
+            case 'clinic':
+                s.entities.clinic = o.clinic.name;
+                s.slot = undefined;
+                return null;
             case 'action':
+                if (o.action === 'any_clinic') {
+                    s.anyClinic = true;
+                    return null;
+                }
                 if (o.action === 'drop_service' || o.action === 'drop_doctor') {
                     delete s.entities[o.action === 'drop_service' ? 'serviceQuery' : 'doctorName'];
                     s.target = undefined;
@@ -353,7 +361,7 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
             if (r.kind === 'none')
                 return { text: T.t('notFound', { query: r.query }) };
             if (r.kind === 'choice')
-                return this.offer(turn, T.t('chooseTarget'), r.targets.map((t) => ({ kind: 'target', target: t, label: (0, render_1.targetLabel)(t) })));
+                return this.offer(turn, T.t('chooseTarget'), await this.targetOptions(turn, r.targets));
             if (r.kind === 'areas')
                 return this.offer(turn, T.t('chooseArea'), r.areas.map((a) => ({ kind: 'area', targets: a.targets, aliases: a.aliases, label: a.label })));
             s.target = r.target;
@@ -423,8 +431,14 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
                 delete s.entities.clinic;
             }
         }
+        if (!wanted.length && s.goal === 'book' && !s.anyClinic) {
+            const r = await this.askClinic(turn);
+            if (r)
+                return r;
+        }
         const ids = new Set(wanted.map((c) => c.id));
         const clinicName = wanted.length === 1 ? wanted[0].name : '';
+        const multiNet = (await this.netClinics(turn)).length > 1;
         const clinicId = wanted.length === 1 ? wanted[0].id : undefined;
         const atClinic = (sl) => (ids.size ? sl.filter((x) => ids.has(x.clinicId)) : sl);
         const todayStr = (0, date_utils_1.toDateStr)(now);
@@ -452,8 +466,10 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
             const near = (0, dates_1.byTime)(slots.filter((x) => x.date === slots[0].date), time).near;
             const hours = await this.timeVsHours(turn, time, slots[0].date, clinicId);
             const key = { closed: 'timeClosed', busy: 'timeTaken', unknown: 'timeNoFree' }[hours];
-            const title = clinicName ? T.t(`${key}At`, { time, clinic: clinicName }) : T.t(key, { time });
-            return this.offer(turn, title, near.map((sl) => ({ kind: 'slot', slot: sl, label: (0, render_1.slotLabel)(sl, s.target?.kind === 'speciality') })));
+            const nearClinics = new Set(near.map((x) => x.clinicId)).size > 1;
+            const where = clinicName || (multiNet && !nearClinics ? near[0]?.clinicName ?? '' : '');
+            const title = where ? T.t(`${key}At`, { time, clinic: where }) : T.t(key, { time });
+            return this.offer(turn, title, near.map((sl) => ({ kind: 'slot', slot: sl, label: (0, render_1.slotLabel)(sl, s.target?.kind === 'speciality', nearClinics) })));
         }
         let nearestTitle = false;
         if (slots.length === 0) {
@@ -505,7 +521,11 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
         const options = byWish.slice(0, MAX_SLOT_OPTIONS);
         const manyClinics = new Set(options.map((o) => o.clinicId)).size > 1;
         const who = s.target && s.target.kind !== 'speciality' ? (0, render_1.targetLabel)(s.target) : '';
-        const title = nearestTitle ? T.t('chooseNearest') : who ? T.t('chooseSlotFor', { who }) : T.t('chooseSlot');
+        const at = multiNet && !manyClinics ? options[0].clinicName : '';
+        const title = nearestTitle
+            ? at ? T.t('chooseNearestAt', { clinic: at }) : T.t('chooseNearest')
+            : who ? T.t('chooseSlotFor', { who: at ? `${who}, ${at}` : who })
+                : at ? T.t('chooseSlotAt', { clinic: at }) : T.t('chooseSlot');
         return this.offer(turn, title, options.map((sl) => ({ kind: 'slot', slot: sl, label: (0, render_1.slotLabel)(sl, perDoctor || !!time, manyClinics) })));
     }
     async timeVsHours(turn, time, date, clinicId) {
@@ -680,7 +700,7 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
             s.goal = 'book';
             if (r.kind === 'areas')
                 return this.offer(turn, T.t('chooseArea'), r.areas.map((a) => ({ kind: 'area', targets: a.targets, aliases: a.aliases, label: a.label })));
-            return this.offer(turn, T.t('chooseTarget'), r.targets.map((t) => ({ kind: 'target', target: t, label: (0, render_1.targetLabel)(t) })));
+            return this.offer(turn, T.t('chooseTarget'), await this.targetOptions(turn, r.targets));
         }
         s.target = r.target;
         if (q === 'has_service' && r.target.kind === 'service') {
@@ -869,6 +889,33 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
         const res = await this.deps.answers.agent(turn.text, turn.catalog, this.answerCtx(turn));
         this.usage(turn, res);
         return { text: res.text || turn.T.t('fallback') };
+    }
+    async netClinics(turn) {
+        turn.clinics ??= await turn.catalog.clinics().catch(() => []);
+        return turn.clinics;
+    }
+    async targetOptions(turn, targets) {
+        const clinics = await this.netClinics(turn);
+        return targets.map((t) => {
+            const ids = targetClinicIds(t);
+            const at = clinics.length > 1 && ids ? clinics.filter((c) => ids.includes(c.id)) : [];
+            const where = !at.length ? '' : at.length === clinics.length && at.length > 2 ? ' — во всех клиниках' : ` — ${at.map((c) => shortClinic(c.name, clinics)).join(', ')}`;
+            return { kind: 'target', target: t, label: `${(0, render_1.targetLabel)(t)}${where}` };
+        });
+    }
+    async askClinic(turn) {
+        const t = turn.state.target;
+        const ids = t ? targetClinicIds(t) : null;
+        if (!ids)
+            return null;
+        const at = (await this.netClinics(turn)).filter((c) => ids.includes(c.id));
+        if (at.length < 2)
+            return null;
+        const what = t.kind === 'speciality' ? t.title : (0, render_1.targetLabel)(t);
+        return this.offer(turn, turn.T.t('chooseClinic', { what: capitalize(what) }), [
+            ...at.map((c) => ({ kind: 'clinic', clinic: c, label: c.name })),
+            { kind: 'action', action: 'any_clinic', label: turn.T.t('anyClinic') },
+        ]);
     }
     offer(turn, title, options, expectation) {
         const s = turn.state;
@@ -1114,6 +1161,20 @@ function otherVisit(name) {
     const rest = name.replace(/\([^)]*\)/g, ' ').replace(/при[её]м|консультация|врача-?/gi, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
     return rest && rest.length <= 25 && !/[,.]/.test(rest) ? `приём ${rest}` : 'приём';
 }
+function targetClinicIds(t) {
+    if (t.kind === 'service')
+        return t.clinics.length ? t.clinics.map((c) => c.id) : null;
+    return t.clinicIds?.length ? t.clinicIds : null;
+}
+function shortClinic(name, all) {
+    const split = (n) => n.trim().split(/\s+/);
+    const first = split(all[0]?.name ?? '');
+    let k = 0;
+    while (k < first.length && all.every((c) => split(c.name)[k] === first[k]))
+        k++;
+    const rest = split(name).slice(k).join(' ');
+    return rest || name;
+}
 function capitalize(t) {
     return t ? t[0].toUpperCase() + t.slice(1) : t;
 }
@@ -1140,6 +1201,10 @@ function aliasesOf(o) {
         return [o.appointment.time];
     if (o.kind === 'area')
         return o.aliases;
+    if (o.kind === 'clinic')
+        return [o.clinic.address ?? ''].filter(Boolean);
+    if (o.kind === 'action' && o.action === 'any_clinic')
+        return ['любую', 'любой', 'неважно', 'равно', 'ближайшее'];
     return [];
 }
 function dayWord(e, date) {

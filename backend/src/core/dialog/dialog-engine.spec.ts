@@ -22,6 +22,7 @@ const CATALOG: Doc[] = [
   { kind: 'speciality', id: 'невролог', title: 'Невролог', meta: { doctorIds: [10], clinicIds: [3] } },
   { kind: 'speciality', id: 'гастроэнтеролог', title: 'Гастроэнтеролог', meta: { doctorIds: [11], clinicIds: [3] } },
   { kind: 'speciality', id: 'терапевт', title: 'Терапевт', meta: { doctorIds: [12], clinicIds: [3] } },
+  { kind: 'speciality', id: 'кардиолог', title: 'Кардиолог', meta: { doctorIds: [12], clinicIds: [3, 4] } },
   {
     kind: 'service', id: '100', title: 'МРТ головного мозга',
     meta: { selfBooking: false, atDoctorVisit: false, direction: 'Невролог', clinics: [{ id: 3, name: 'Русское поле', price: 4400 }], clinicIds: [3] },
@@ -544,7 +545,7 @@ describe('DialogEngine: смена клиники', () => {
     await say('Нет');
     const r = await say('А на Русском поле?');
     expect(r.text).toContain('На сегодня в 14:00 в клинике «21 Век на Русском поле» свободного времени нет.');
-    expect(r.text).toContain('Ближайшее свободное время:');
+    expect(r.text).toContain('Ближайшее свободное время');
     expect(r.text).toContain('Пятница, 20 ноября');
     expect(r.text).not.toContain('Северном');
   });
@@ -695,7 +696,7 @@ describe('DialogEngine: желаемое время занято — ближа�
     const r = await run('к Нестеровой вечером', { timeOfDay: 'evening' });
     expect(r.text).toContain('Вечером в ближайшие три недели мест нет.');
     expect(r.text).not.toContain('Вечером свободного времени нет.');
-    expect(r.text).toContain('Ближайшее свободное время:');
+    expect(r.text).toContain('Ближайшее свободное время');
     expect(r.text).toContain('Завтра 14:30');
   });
 
@@ -709,7 +710,7 @@ describe('DialogEngine: желаемое время занято — ближа�
   it('«в пятницу в 10:00»: в пятницу пусто — сказать и предложить то же время в ближайший день', async () => {
     const r = await run('к Нестеровой в пятницу в 10:00', { dayOfWeek: 'fri', time: '10:00' });
     expect(r.text).toContain('На 20 ноября в 10:00 свободного времени нет.');
-    expect(r.text).toContain('Ближайшее свободное время:');
+    expect(r.text).toContain('Ближайшее свободное время');
     expect(r.text).toContain('Суббота, 21 ноября 10:00');
   });
 
@@ -790,7 +791,7 @@ describe('DialogEngine: несколько целей', () => {
     expect(r.text).toContain('Теперь — гастроэнтеролог.');
     // У гастроэнтеролога завтра времени нет — сказано именно про завтра, ближайшее — сегодня.
     expect(r.text).toContain('На завтра свободного времени нет.');
-    expect(r.text).toContain('Ближайшее свободное время:');
+    expect(r.text).toContain('Ближайшее свободное время');
     expect(r.text).toContain('Сегодня 16:30');
     expect(booking.calls.book).toHaveLength(1);
   });
@@ -803,7 +804,7 @@ describe('DialogEngine: несколько целей', () => {
     const r = await say(Q_NEURO_USG);
     expect(r.text).toContain('Запишу Вас по очереди: невролог, УЗИ щитовидной железы. Сначала — невролог.');
     expect(r.text).toContain('На 20 ноября утром свободного времени нет.');
-    expect(r.text).toContain('Ближайшее свободное время:');
+    expect(r.text).toContain('Ближайшее свободное время');
     expect(r.text).toContain('Суббота, 21 ноября 10:00');
     expect(r.text).not.toContain('Ультразвуковое');
     expect(session.state.queue).toHaveLength(1);
@@ -926,6 +927,36 @@ describe('цена приёма', () => {
     const { say } = setup({ 'сколько стоит приём у Нестеровой?': { goal: 'info', question: 'price', entities: { doctorName: 'Нестерова' } } });
     const r = await say('сколько стоит приём у Нестеровой?');
     expect(r.text).toContain('- Первичный 2000 ₽\n- Повторный 1500 ₽');
+  });
+});
+
+describe('выбор клиники в сети', () => {
+  const CARDIO = { 'Запиши к кардиологу': { goal: 'book' as const, entities: { speciality: 'кардиолог' } } };
+  const schedule: Array<[number, string, string, string]> = [[3, '2026-11-18', '15:00', 'Сегодня'], [4, '2026-11-19', '10:00', 'Завтра']];
+
+  it('врач в двух клиниках, клинику не назвали — сначала спросить где', async () => {
+    const { say } = setup(CARDIO, therapistBooking(schedule), undefined, TWO_CLINICS);
+    const r = await say('Запиши к кардиологу');
+    expect(r.text).toContain('Кардиолог — в нескольких клиниках. Где Вам удобнее?');
+    expect(r.quickReplies?.map((q) => q.label)).toEqual(['21 Век на Русском поле', '21 Век на Северном', 'Любая — ближайшее время']);
+  });
+
+  it('выбрал клинику словами — время только там, клиника в заголовке', async () => {
+    const { say } = setup(CARDIO, therapistBooking(schedule), undefined, TWO_CLINICS);
+    await say('Запиши к кардиологу');
+    const r = await say('на Северном');
+    expect(r.text).toContain('21 Век на Северном');
+    expect(r.text).toContain('10:00');
+    expect(r.text).not.toContain('15:00');
+  });
+
+  it('«любая» — ближайшее время, клиника названа, больше не спрашивать', async () => {
+    const { say } = setup(CARDIO, therapistBooking(schedule), undefined, TWO_CLINICS);
+    await say('Запиши к кардиологу');
+    const r = await say('', 'choice:3');
+    expect(r.text).not.toContain('Где Вам удобнее');
+    expect(r.text).toContain('15:00');
+    expect(r.text).toContain('21 Век на Русском поле');
   });
 });
 

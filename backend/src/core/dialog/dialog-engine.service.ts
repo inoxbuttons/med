@@ -54,6 +54,8 @@ interface Turn {
   changed?: string[];
   /** Реплика модели (frame.say) уже использована или ответ пишет модель сама. */
   sayUsed?: boolean;
+  /** Клиники сети (загружаются один раз за ход). */
+  clinics?: Clinic[];
 }
 
 const MAX_DOCTORS_FOR_SLOTS = 10;
@@ -332,7 +334,7 @@ export class DialogEngine {
           s.target = o.targets[0];
           return null;
         }
-        return this.offer(turn, turn.T.t('chooseTarget'), o.targets.slice(0, MAX_SLOT_OPTIONS).map((t) => ({ kind: 'target', target: t, label: targetLabel(t) })));
+        return this.offer(turn, turn.T.t('chooseTarget'), await this.targetOptions(turn, o.targets.slice(0, MAX_SLOT_OPTIONS)));
       case 'slot':
         s.slot = o.slot;
         if (!s.goal || s.goal === 'info') s.goal = 'book';
@@ -344,7 +346,15 @@ export class DialogEngine {
       case 'visit':
         s.visit = o.visit;
         return null;
+      case 'clinic':
+        s.entities.clinic = o.clinic.name;
+        s.slot = undefined;
+        return null;
       case 'action':
+        if (o.action === 'any_clinic') {
+          s.anyClinic = true;
+          return null;
+        }
         if (o.action === 'drop_service' || o.action === 'drop_doctor') {
           delete s.entities[o.action === 'drop_service' ? 'serviceQuery' : 'doctorName'];
           s.target = undefined;
@@ -407,7 +417,7 @@ export class DialogEngine {
       const r = await resolveTarget(s.entities, { clinicNetId: turn.session.clinicNetId, search: this.deps.search, profile });
       if (r.kind === 'missing') return { text: T.t('askTarget') };
       if (r.kind === 'none') return { text: T.t('notFound', { query: r.query }) };
-      if (r.kind === 'choice') return this.offer(turn, T.t('chooseTarget'), r.targets.map((t) => ({ kind: 'target', target: t, label: targetLabel(t) })));
+      if (r.kind === 'choice') return this.offer(turn, T.t('chooseTarget'), await this.targetOptions(turn, r.targets));
       if (r.kind === 'areas') return this.offer(turn, T.t('chooseArea'), r.areas.map((a) => ({ kind: 'area', targets: a.targets, aliases: a.aliases, label: a.label })));
       s.target = r.target;
       if (s.entities.symptom && !s.entities.speciality && r.target.kind === 'speciality') {
@@ -481,8 +491,14 @@ export class DialogEngine {
         delete s.entities.clinic;
       }
     }
+    // Цель есть в нескольких клиниках сети, а клинику не назвали — сначала спросить где.
+    if (!wanted.length && s.goal === 'book' && !s.anyClinic) {
+      const r = await this.askClinic(turn);
+      if (r) return r;
+    }
     const ids = new Set(wanted.map((c) => c.id));
     const clinicName = wanted.length === 1 ? wanted[0].name : '';
+    const multiNet = (await this.netClinics(turn)).length > 1;
     const clinicId = wanted.length === 1 ? wanted[0].id : undefined;
     const atClinic = (sl: Slot[]) => (ids.size ? sl.filter((x) => ids.has(x.clinicId)) : sl);
     // Прошедшее время сегодня не предлагать, даже если МИС его отдала.
@@ -517,8 +533,10 @@ export class DialogEngine {
       // «В 7:00 приёма нет» (вне часов / перерыв) ≠ «в 12:00 занято»; МИС без часов — нейтрально.
       const hours = await this.timeVsHours(turn, time, slots[0].date, clinicId);
       const key = { closed: 'timeClosed', busy: 'timeTaken', unknown: 'timeNoFree' }[hours];
-      const title = clinicName ? T.t(`${key}At`, { time, clinic: clinicName }) : T.t(key, { time });
-      return this.offer(turn, title, near.map((sl) => ({ kind: 'slot', slot: sl, label: slotLabel(sl, s.target?.kind === 'speciality') })));
+      const nearClinics = new Set(near.map((x) => x.clinicId)).size > 1;
+      const where = clinicName || (multiNet && !nearClinics ? near[0]?.clinicName ?? '' : '');
+      const title = where ? T.t(`${key}At`, { time, clinic: where }) : T.t(key, { time });
+      return this.offer(turn, title, near.map((sl) => ({ kind: 'slot', slot: sl, label: slotLabel(sl, s.target?.kind === 'speciality', nearClinics) })));
     }
 
     // На желаемое (день, время суток, время) всё занято — сказать и показать ближайшее: сначала с тем же
@@ -577,7 +595,12 @@ export class DialogEngine {
     const options = byWish.slice(0, MAX_SLOT_OPTIONS);
     const manyClinics = new Set(options.map((o) => o.clinicId)).size > 1;
     const who = s.target && s.target.kind !== 'speciality' ? targetLabel(s.target) : '';
-    const title = nearestTitle ? T.t('chooseNearest') : who ? T.t('chooseSlotFor', { who }) : T.t('chooseSlot');
+    // В сети несколько клиник — всегда сказать где: в заголовке (все слоты в одной) или у каждого слота.
+    const at = multiNet && !manyClinics ? options[0].clinicName : '';
+    const title = nearestTitle
+      ? at ? T.t('chooseNearestAt', { clinic: at }) : T.t('chooseNearest')
+      : who ? T.t('chooseSlotFor', { who: at ? `${who}, ${at}` : who })
+      : at ? T.t('chooseSlotAt', { clinic: at }) : T.t('chooseSlot');
     return this.offer(turn, title, options.map((sl) => ({ kind: 'slot', slot: sl, label: slotLabel(sl, perDoctor || !!time, manyClinics) })));
   }
 
@@ -758,7 +781,7 @@ export class DialogEngine {
     if (r.kind === 'choice' || r.kind === 'areas') {
       s.goal = 'book';
       if (r.kind === 'areas') return this.offer(turn, T.t('chooseArea'), r.areas.map((a) => ({ kind: 'area', targets: a.targets, aliases: a.aliases, label: a.label })));
-      return this.offer(turn, T.t('chooseTarget'), r.targets.map((t) => ({ kind: 'target', target: t, label: targetLabel(t) })));
+      return this.offer(turn, T.t('chooseTarget'), await this.targetOptions(turn, r.targets));
     }
     s.target = r.target;
 
@@ -961,6 +984,36 @@ export class DialogEngine {
   }
 
   // ── Вспомогательное ───────────────────────────────────────────────────────
+
+  private async netClinics(turn: Turn): Promise<Clinic[]> {
+    turn.clinics ??= await turn.catalog.clinics().catch(() => [] as Clinic[]);
+    return turn.clinics;
+  }
+
+  /** Список врачей/услуг на выбор — у каждого варианта, где он есть («— на Русском поле, на Северном»). */
+  private async targetOptions(turn: Turn, targets: Target[]): Promise<Option[]> {
+    const clinics = await this.netClinics(turn);
+    return targets.map((t) => {
+      const ids = targetClinicIds(t);
+      const at = clinics.length > 1 && ids ? clinics.filter((c) => ids.includes(c.id)) : [];
+      const where = !at.length ? '' : at.length === clinics.length && at.length > 2 ? ' — во всех клиниках' : ` — ${at.map((c) => shortClinic(c.name, clinics)).join(', ')}`;
+      return { kind: 'target', target: t, label: `${targetLabel(t)}${where}` };
+    });
+  }
+
+  /** Цель есть в 2+ клиниках сети — спросить, где удобнее (или «любая — ближайшее время»). */
+  private async askClinic(turn: Turn): Promise<Reply | null> {
+    const t = turn.state.target;
+    const ids = t ? targetClinicIds(t) : null;
+    if (!ids) return null;
+    const at = (await this.netClinics(turn)).filter((c) => ids.includes(c.id));
+    if (at.length < 2) return null;
+    const what = t!.kind === 'speciality' ? t!.title : targetLabel(t!);
+    return this.offer(turn, turn.T.t('chooseClinic', { what: capitalize(what) }), [
+      ...at.map((c): Option => ({ kind: 'clinic', clinic: c, label: c.name })),
+      { kind: 'action', action: 'any_clinic', label: turn.T.t('anyClinic') },
+    ]);
+  }
 
   private offer(turn: Turn, title: string, options: Option[], expectation?: Expectation): Reply {
     const s = turn.state;
@@ -1225,6 +1278,22 @@ function otherVisit(name: string): string {
   return rest && rest.length <= 25 && !/[,.]/.test(rest) ? `приём ${rest}` : 'приём';
 }
 
+/** Где цель есть: услуга — по её клиникам, врач и специальность — из индекса; null — неизвестно. */
+function targetClinicIds(t: Target): number[] | null {
+  if (t.kind === 'service') return t.clinics.length ? t.clinics.map((c) => c.id) : null;
+  return t.clinicIds?.length ? t.clinicIds : null;
+}
+
+/** «21 Век на Русском поле» → «на Русском поле»: общее начало названий сети не повторять. */
+function shortClinic(name: string, all: Clinic[]): string {
+  const split = (n: string) => n.trim().split(/\s+/);
+  const first = split(all[0]?.name ?? '');
+  let k = 0;
+  while (k < first.length && all.every((c) => split(c.name)[k] === first[k])) k++;
+  const rest = split(name).slice(k).join(' ');
+  return rest || name;
+}
+
 function capitalize(t: string): string {
   return t ? t[0].toUpperCase() + t.slice(1) : t;
 }
@@ -1251,6 +1320,8 @@ function aliasesOf(o: Option): string[] {
   if (o.kind === 'target' && o.target.kind === 'doctor') return [o.target.name.split(' ')[0]];
   if (o.kind === 'appointment') return [o.appointment.time];
   if (o.kind === 'area') return o.aliases;
+  if (o.kind === 'clinic') return [o.clinic.address ?? ''].filter(Boolean);
+  if (o.kind === 'action' && o.action === 'any_clinic') return ['любую', 'любой', 'неважно', 'равно', 'ближайшее'];
   return [];
 }
 
