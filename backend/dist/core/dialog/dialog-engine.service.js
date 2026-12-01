@@ -30,6 +30,7 @@ const text_1 = require("../catalog/text");
 const catalog_search_service_1 = require("../catalog/catalog-search.service");
 const MAX_DOCTORS_FOR_SLOTS = 10;
 const MAX_DOCTORS_AT_CLINIC = 40;
+const MAX_DOCTORS_PRICE = 6;
 const MAX_SLOT_OPTIONS = 8;
 const WEEKS_AHEAD = 3;
 let DialogEngine = DialogEngine_1 = class DialogEngine {
@@ -709,11 +710,24 @@ let DialogEngine = DialogEngine_1 = class DialogEngine {
             const prices = t.clinics.filter((c) => c.price).map((c) => `- ${c.name}: ${t.priceFrom ? 'от ' : ''}${c.price} ₽`);
             lines.push(prices.length ? `«${t.name}»:\n${prices.join('\n')}` : `Цену «${t.name}» лучше уточнить у администратора.`);
         }
+        else if (t.kind === 'doctor') {
+            const visits = await turn.booking.visitServices(t.doctorId).catch(() => []);
+            const p = visitPrices(visits);
+            lines.push(p.length ? `Стоимость приёма — ${(0, render_1.targetLabel)(t)}:\n${p.map((x) => `- ${capitalize(x)}`).join('\n')}` : `Цену приёма лучше уточнить у администратора.`);
+        }
         else {
-            const doctorIds = t.kind === 'doctor' ? [t.doctorId] : t.doctorIds.slice(0, 3);
-            const visits = (await Promise.all(doctorIds.map((id) => turn.booking.visitServices(id).catch(() => [])))).flat();
-            const uniq = new Map(visits.filter((v) => v.price).map((v) => [`${(0, render_1.visitLabel)(v, false)}:${v.price}`, v]));
-            lines.push(uniq.size ? `Приём — ${(0, render_1.targetLabel)(t)}:\n${[...uniq.values()].slice(0, 6).map((v) => `- ${(0, render_1.visitLabel)(v, true)}`).join('\n')}` : `Цену приёма лучше уточнить у администратора.`);
+            const ids = t.doctorIds.slice(0, MAX_DOCTORS_PRICE);
+            const [doctors, visits] = await Promise.all([
+                Promise.resolve().then(() => turn.catalog.doctors()).catch(() => []),
+                Promise.all(ids.map((id) => turn.booking.visitServices(id).catch(() => []))),
+            ]);
+            const names = new Map(doctors.map((d) => [d.id, d.name]));
+            const rows = ids
+                .map((id, i) => ({ name: names.get(id), p: visitPrices(ofSpeciality(visits[i], t.title)) }))
+                .filter((r) => r.name && r.p.length)
+                .map((r) => `- ${(0, render_1.shortName)(r.name)}: ${r.p.join(', ')}`);
+            const more = t.doctorIds.length > ids.length ? '\nУ других врачей цену подскажу, когда выберете врача.' : '';
+            lines.push(rows.length ? `Стоимость приёма (${t.title.toLowerCase()}) зависит от врача:\n${rows.join('\n')}${more}` : `Цену приёма лучше уточнить у администратора.`);
         }
         s.goal = 'book';
         s.expectation = { kind: 'yes_no', field: 'proceed' };
@@ -1073,6 +1087,32 @@ function closestToTime(slots, time) {
     const near = (0, dates_1.byTime)(firstDay, time).near;
     const seen = new Set();
     return [...same, ...near].filter((x) => (seen.has(x.start + x.doctorId) ? false : (seen.add(x.start + x.doctorId), true))).sort((a, b) => a.start.localeCompare(b.start));
+}
+function ofSpeciality(visits, speciality) {
+    const stem = (0, text_1.normalize)(speciality).split(/\s+/)[0] ?? '';
+    const own = visits.filter((v) => stem.length > 3 && (0, text_1.normalize)(v.name).includes(stem));
+    return own.length ? own : visits;
+}
+function visitPrices(visits) {
+    const byKind = new Map();
+    for (const v of visits) {
+        if (!v.price)
+            continue;
+        const kind = /повтор/i.test(v.name) ? 'повторный' : /первич/i.test(v.name) ? 'первичный' : otherVisit(v.name);
+        const cur = byKind.get(kind);
+        if (!cur)
+            byKind.set(kind, { min: v.price, from: v.priceFrom });
+        else
+            byKind.set(kind, { min: Math.min(cur.min, v.price), from: cur.from || v.priceFrom || cur.min !== v.price });
+    }
+    const rank = (k) => (k === 'первичный' ? 0 : k === 'повторный' ? 1 : 2);
+    return [...byKind.entries()]
+        .sort((a, b) => rank(a[0]) - rank(b[0]))
+        .map(([kind, x]) => `${kind} ${x.from ? 'от ' : ''}${x.min} ₽`);
+}
+function otherVisit(name) {
+    const rest = name.replace(/\([^)]*\)/g, ' ').replace(/при[её]м|консультация|врача-?/gi, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+    return rest && rest.length <= 25 && !/[,.]/.test(rest) ? `приём ${rest}` : 'приём';
 }
 function capitalize(t) {
     return t ? t[0].toUpperCase() + t.slice(1) : t;

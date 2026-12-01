@@ -16,6 +16,7 @@ Object.defineProperty(exports, "__esModule", { value: true });
 exports.LocalDbService = void 0;
 const common_1 = require("@nestjs/common");
 const typeorm_1 = require("@nestjs/typeorm");
+const text_1 = require("../../core/catalog/text");
 const typeorm_2 = require("typeorm");
 const clinic_entity_1 = require("../../database/entities/clinic.entity");
 const doctor_entity_1 = require("../../database/entities/doctor.entity");
@@ -782,7 +783,14 @@ let LocalDbService = LocalDbService_1 = class LocalDbService {
             'c.name',
         ]).limit(20);
         const rows = await qb.getRawMany();
-        return rows.map((r) => ({
+        const own = lastName.toLowerCase();
+        const personal = /([А-ЯЁ][а-яё]+)\s+[А-ЯЁ]\.\s?[А-ЯЁ]\./;
+        return rows
+            .filter((r) => {
+            const m = personal.exec(String(r.s_name));
+            return !m || (0, text_1.sameStem)(m[1].toLowerCase(), own);
+        })
+            .map((r) => ({
             id: r.s_id,
             name: r.s_name,
             price: Number(r.sbc_price) || null,

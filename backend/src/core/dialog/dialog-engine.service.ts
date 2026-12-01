@@ -1,5 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
-import { Appointment, Clinic, PatientData, PatientIdentity, Slot, VisitService } from '../domain';
+import { Appointment, Clinic, Doctor, PatientData, PatientIdentity, Slot, VisitService } from '../domain';
 import { BookingPort, CatalogSourcePort, MisKind } from '../ports';
 import { Frame, FrameEntities, PATIENT_KEYS } from '../nlu/frame';
 import { NluResult } from '../nlu/nlu.service';
@@ -58,6 +58,7 @@ interface Turn {
 
 const MAX_DOCTORS_FOR_SLOTS = 10;
 const MAX_DOCTORS_AT_CLINIC = 40;
+const MAX_DOCTORS_PRICE = 6;
 const MAX_SLOT_OPTIONS = 8;
 /** Сколько недель вперёд искать, если на желаемое время всё занято. */
 const WEEKS_AHEAD = 3;
@@ -786,11 +787,24 @@ export class DialogEngine {
     if (t.kind === 'service') {
       const prices = t.clinics.filter((c) => c.price).map((c) => `- ${c.name}: ${t.priceFrom ? 'от ' : ''}${c.price} ₽`);
       lines.push(prices.length ? `«${t.name}»:\n${prices.join('\n')}` : `Цену «${t.name}» лучше уточнить у администратора.`);
+    } else if (t.kind === 'doctor') {
+      const visits = await turn.booking.visitServices(t.doctorId).catch(() => [] as VisitService[]);
+      const p = visitPrices(visits);
+      lines.push(p.length ? `Стоимость приёма — ${targetLabel(t)}:\n${p.map((x) => `- ${capitalize(x)}`).join('\n')}` : `Цену приёма лучше уточнить у администратора.`);
     } else {
-      const doctorIds = t.kind === 'doctor' ? [t.doctorId] : t.doctorIds.slice(0, 3);
-      const visits = (await Promise.all(doctorIds.map((id) => turn.booking.visitServices(id).catch(() => [] as VisitService[])))).flat();
-      const uniq = new Map(visits.filter((v) => v.price).map((v) => [`${visitLabel(v, false)}:${v.price}`, v]));
-      lines.push(uniq.size ? `Приём — ${targetLabel(t)}:\n${[...uniq.values()].slice(0, 6).map((v) => `- ${visitLabel(v, true)}`).join('\n')}` : `Цену приёма лучше уточнить у администратора.`);
+      // Цена у каждого врача своя — построчно по врачам, иначе непонятно, чья это цена.
+      const ids = t.doctorIds.slice(0, MAX_DOCTORS_PRICE);
+      const [doctors, visits] = await Promise.all([
+        Promise.resolve().then(() => turn.catalog.doctors()).catch(() => [] as Doctor[]),
+        Promise.all(ids.map((id) => turn.booking.visitServices(id).catch(() => [] as VisitService[]))),
+      ]);
+      const names = new Map(doctors.map((d) => [d.id, d.name]));
+      const rows = ids
+        .map((id, i) => ({ name: names.get(id), p: visitPrices(ofSpeciality(visits[i], t.title)) }))
+        .filter((r) => r.name && r.p.length)
+        .map((r) => `- ${shortName(r.name!)}: ${r.p.join(', ')}`);
+      const more = t.doctorIds.length > ids.length ? '\nУ других врачей цену подскажу, когда выберете врача.' : '';
+      lines.push(rows.length ? `Стоимость приёма (${t.title.toLowerCase()}) зависит от врача:\n${rows.join('\n')}${more}` : `Цену приёма лучше уточнить у администратора.`);
     }
     s.goal = 'book';
     s.expectation = { kind: 'yes_no', field: 'proceed' };
@@ -1174,6 +1188,41 @@ function closestToTime(slots: Slot[], time: string): Slot[] {
   const near = byTime(firstDay, time).near;
   const seen = new Set<string>();
   return [...same, ...near].filter((x) => (seen.has(x.start + x.doctorId) ? false : (seen.add(x.start + x.doctorId), true))).sort((a, b) => a.start.localeCompare(b.start));
+}
+
+/**
+ * Спросили про специальность — только приёмы этой специальности («врача-терапевта»), а не все
+ * приёмы направления (пульмонолог у терапевта). Если ни одно название её не упоминает — все.
+ */
+function ofSpeciality(visits: VisitService[], speciality: string): VisitService[] {
+  const stem = normalize(speciality).split(/\s+/)[0] ?? '';
+  const own = visits.filter((v) => stem.length > 3 && normalize(v.name).includes(stem));
+  return own.length ? own : visits;
+}
+
+/**
+ * Цены приёма одного врача: «первичный 2300 ₽», «повторный 1900 ₽». Длинные названия услуг
+ * («Приём (осмотр, консультация…) врача-терапевта…») — просто «приём». Разные цены по клиникам — «от».
+ */
+function visitPrices(visits: VisitService[]): string[] {
+  const byKind = new Map<string, { min: number; from: boolean }>();
+  for (const v of visits) {
+    if (!v.price) continue;
+    const kind = /повтор/i.test(v.name) ? 'повторный' : /первич/i.test(v.name) ? 'первичный' : otherVisit(v.name);
+    const cur = byKind.get(kind);
+    if (!cur) byKind.set(kind, { min: v.price, from: v.priceFrom });
+    else byKind.set(kind, { min: Math.min(cur.min, v.price), from: cur.from || v.priceFrom || cur.min !== v.price });
+  }
+  const rank = (k: string) => (k === 'первичный' ? 0 : k === 'повторный' ? 1 : 2);
+  return [...byKind.entries()]
+    .sort((a, b) => rank(a[0]) - rank(b[0]))
+    .map(([kind, x]) => `${kind} ${x.from ? 'от ' : ''}${x.min} ₽`);
+}
+
+/** «Прием (осмотр, консультация) пульмонолога» → «приём пульмонолога»; длинное — просто «приём». */
+function otherVisit(name: string): string {
+  const rest = name.replace(/\([^)]*\)/g, ' ').replace(/при[её]м|консультация|врача-?/gi, ' ').replace(/\s+/g, ' ').trim().toLowerCase();
+  return rest && rest.length <= 25 && !/[,.]/.test(rest) ? `приём ${rest}` : 'приём';
 }
 
 function capitalize(t: string): string {

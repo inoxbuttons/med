@@ -1,5 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
+import { sameStem } from '../../core/catalog/text';
 import { Between, ILike, In, Repository } from 'typeorm';
 import { Clinic } from '../../database/entities/clinic.entity';
 import { Doctor } from '../../database/entities/doctor.entity';
@@ -1088,7 +1089,16 @@ export class LocalDbService {
     ]).limit(20);
 
     const rows = await qb.getRawMany();
-    return rows.map((r) => ({
+    // Личная услуга другого врача («…эндокринолога Нестеровой И.И.») попадает по направлению всем
+    // врачам направления — убрать, если фамилия в названии не этого врача.
+    const own = lastName.toLowerCase();
+    const personal = /([А-ЯЁ][а-яё]+)\s+[А-ЯЁ]\.\s?[А-ЯЁ]\./;
+    return rows
+      .filter((r) => {
+        const m = personal.exec(String(r.s_name));
+        return !m || sameStem(m[1].toLowerCase(), own);
+      })
+      .map((r) => ({
       id: r.s_id,
       name: r.s_name,
       price: Number(r.sbc_price) || null,

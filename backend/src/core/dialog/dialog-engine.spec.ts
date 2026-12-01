@@ -123,7 +123,7 @@ function setup(nluScript: Record<string, Frame>, booking = fakeBooking(), client
       async agent(q: string) { llmCalls.push(`agent:${q}`); return { text: 'ответ агента', usage: [], promptHash: 'h', task: 'agent' }; },
     },
     search: fakeSearch,
-    adapters: async () => ({ mis: 'local', booking, catalog: { clinicNetId: 2, clinics: async () => clinics } as any }),
+    adapters: async () => ({ mis: 'local', booking, catalog: { clinicNetId: 2, clinics: async () => clinics, doctors: async () => [{ id: 12, name: 'Касумов Гаджи Шевкетович' }] } as any }),
     profile: (id) => profiles.forNet(id),
     now: () => NOW,
   };
@@ -901,3 +901,31 @@ describe('matchClinics', () => {
     expect(id('21 век')).toEqual([]);
   });
 });
+
+describe('цена приёма', () => {
+  it('«сколько стоит приём терапевта» — цены по врачам, длинное название услуги — «приём»', async () => {
+    const booking = fakeBooking({
+      async visitServices(doctorId) {
+        if (doctorId !== 12) return [];
+        return [
+          { id: 1, name: 'Приём терапевта первичный', price: 2300, priceFrom: false, clinicId: 3, clinicName: 'Русское поле' },
+          { id: 2, name: 'Приём терапевта первичный', price: 1500, priceFrom: false, clinicId: 4, clinicName: 'Центр' },
+          { id: 3, name: 'Приём терапевта повторный', price: 1900, priceFrom: false, clinicId: 3, clinicName: 'Русское поле' },
+          { id: 4, name: 'Прием (осмотр, консультация, комплексный прием) врача-терапевта', price: 3500, priceFrom: false, clinicId: 3, clinicName: 'Русское поле' },
+        ];
+      },
+    });
+    const { say } = setup({ 'сколько стоит приём терапевта?': { goal: 'info', question: 'price', entities: { speciality: 'терапевт' } } }, booking);
+    const r = await say('сколько стоит приём терапевта?');
+    expect(r.text).toContain('Стоимость приёма (терапевт) зависит от врача:');
+    expect(r.text).toContain('- Касумов Г. Ш.: первичный от 1500 ₽, повторный 1900 ₽, приём терапевта 3500 ₽');
+    expect(r.text).not.toContain('осмотр');
+  });
+
+  it('цена у конкретного врача — по типам приёма', async () => {
+    const { say } = setup({ 'сколько стоит приём у Нестеровой?': { goal: 'info', question: 'price', entities: { doctorName: 'Нестерова' } } });
+    const r = await say('сколько стоит приём у Нестеровой?');
+    expect(r.text).toContain('- Первичный 2000 ₽\n- Повторный 1500 ₽');
+  });
+});
+
