@@ -16,6 +16,9 @@ export interface IndexDoc {
   kind: CatalogKind;
   entityId: string;
   title: string;
+  /** Само название с синонимами — вес A в полнотекстовом индексе, по нему считается покрытие. */
+  nameText: string;
+  /** Всё вместе (название, пояснение, направление, синонимы) — вес D и текст для эмбеддинга. */
   searchText: string;
   meta: Record<string, unknown>;
 }
@@ -42,6 +45,7 @@ export function buildIndexDocs(
       kind: 'service',
       entityId: String(s.id),
       title: s.name,
+      nameText: expandForIndex(serviceHead(s.name), synonyms),
       searchText: expandForIndex([s.name, s.direction].filter(Boolean).join(' · '), synonyms),
       meta: {
         direction: s.direction,
@@ -62,6 +66,7 @@ export function buildIndexDocs(
       kind: 'doctor',
       entityId: String(d.id),
       title: d.name,
+      nameText: expandForIndex(`${d.name} · ${d.speciality}`, synonyms),
       searchText: expandForIndex(`${d.name} · ${d.speciality}`, synonyms),
       meta: { speciality: d.speciality, specialityId: d.specialityId, price: d.price, clinics: d.clinics, clinicIds },
     });
@@ -78,6 +83,7 @@ export function buildIndexDocs(
       kind: 'speciality',
       entityId: key.slice(0, 255),
       title: spec.title,
+      nameText: expandForIndex(spec.title, synonyms),
       searchText: expandForIndex(spec.title, synonyms),
       meta: { doctorIds: spec.doctorIds, clinicIds: [...spec.clinicIds] },
     });
@@ -85,6 +91,16 @@ export function buildIndexDocs(
   return docs;
 }
 
+/**
+ * Название услуги без пояснения: «Пункция щитовидной железы (пункция, УЗИ, цитология)» →
+ * «Пункция щитовидной железы». Перечни в скобках — не то, что делает услуга.
+ */
+export function serviceHead(name: string): string {
+  const head = name.replace(/\s*\(.*$/s, '').replace(/\s*[—–-]\s*$/, '').trim();
+  return head.length >= 3 ? head : name;
+}
+
+/** Хеш для пересчёта эмбеддинга: title + searchText (nameText на эмбеддинг не влияет). */
 export function contentHash(doc: IndexDoc): string {
   return crypto.createHash('sha1').update(`${doc.title}\n${doc.searchText}`).digest('hex');
 }
@@ -124,14 +140,14 @@ export class CatalogIndexer {
       const old = prev.get(`${doc.kind}:${doc.entityId}`);
       const textChanged = !old || old.content_hash !== hash;
       await this.db.query(
-        `INSERT INTO catalog_index (clinic_net_id, kind, entity_id, title, search_text, content_hash, meta, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+        `INSERT INTO catalog_index (clinic_net_id, kind, entity_id, title, name_text, search_text, content_hash, meta, updated_at)
+         VALUES ($1, $2, $3, $4, $8, $5, $6, $7, now())
          ON CONFLICT (clinic_net_id, kind, entity_id) DO UPDATE SET
-           title = EXCLUDED.title, search_text = EXCLUDED.search_text, meta = EXCLUDED.meta, updated_at = now(),
+           title = EXCLUDED.title, name_text = EXCLUDED.name_text, search_text = EXCLUDED.search_text, meta = EXCLUDED.meta, updated_at = now(),
            content_hash = EXCLUDED.content_hash,
            embedding = CASE WHEN catalog_index.content_hash = EXCLUDED.content_hash THEN catalog_index.embedding END,
            embedding_model = CASE WHEN catalog_index.content_hash = EXCLUDED.content_hash THEN catalog_index.embedding_model END`,
-        [netId, doc.kind, doc.entityId, doc.title, doc.searchText, hash, JSON.stringify(doc.meta)],
+        [netId, doc.kind, doc.entityId, doc.title, doc.searchText, hash, JSON.stringify(doc.meta), doc.nameText],
       );
       upserted++;
       const staleModel = old?.embedding_model && old.embedding_model !== this.embeddings.model;

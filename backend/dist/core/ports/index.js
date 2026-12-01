@@ -19,4 +19,5 @@ __exportStar(require("./catalog-source.port"), exports);
 __exportStar(require("./llm.port"), exports);
 __exportStar(require("./session-store.port"), exports);
 __exportStar(require("./embedding.port"), exports);
+__exportStar(require("./rerank.port"), exports);
 //# sourceMappingURL=index.js.map

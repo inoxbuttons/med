@@ -9,6 +9,7 @@ export interface IndexDoc {
     kind: CatalogKind;
     entityId: string;
     title: string;
+    nameText: string;
     searchText: string;
     meta: Record<string, unknown>;
 }
@@ -20,6 +21,7 @@ export interface ReindexStats {
     embedded: number;
 }
 export declare function buildIndexDocs(services: Service[], doctors: Doctor[], synonyms: Record<string, string[]>): IndexDoc[];
+export declare function serviceHead(name: string): string;
 export declare function contentHash(doc: IndexDoc): string;
 export declare class CatalogIndexer {
     private readonly db;

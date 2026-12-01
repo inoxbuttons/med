@@ -135,8 +135,10 @@ function singleFirst(hits: SearchHit[], query: string): SearchHit[] {
     return stems.length ? stems.filter((s) => t.includes(s)).length / stems.length : 0;
   };
   const combo = (h: SearchHit) => (!query.includes('+') && h.title.includes(' + ') ? 1 : 0);
+  // Порядок реранкера уже по смыслу — совпадение слов в названии его не перебивает.
+  const reranked = hits.some((h) => h.rerank !== undefined);
   return hits
-    .map((h, i) => ({ h, i, t: inTitle(h), c: combo(h) }))
+    .map((h, i) => ({ h, i, t: reranked ? 0 : inTitle(h), c: combo(h) }))
     .sort((a, b) => b.t - a.t || a.c - b.c || a.i - b.i)
     .map((x) => x.h);
 }

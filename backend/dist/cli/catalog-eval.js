@@ -28,6 +28,7 @@ async function main() {
     if (!net)
         throw new Error('Укажите --net=<clinicNetId>');
     const useVector = !!arg('vector');
+    const useRerank = !!arg('rerank');
     const verbose = !!arg('verbose');
     process.env.CATALOG_REINDEX_ON_BOOT = 'false';
     const app = await core_1.NestFactory.createApplicationContext(CliModule, { logger: ['warn', 'error'] });
@@ -39,16 +40,30 @@ async function main() {
         const byTag = new Map();
         const decisions = { single: 0, choice: 0, none: 0, wrongSingle: 0 };
         const misses = [];
+        const picked = { n: 0, kept: 0, clean: 0, bad: [] };
         for (const c of cases) {
-            const hits = await search.search(net, c.q, { kinds: [c.kind], limit: 5, noVector: !useVector });
+            const all = await search.search(net, c.q, { kinds: [c.kind], limit: c.kind === 'service' ? 60 : 12, noVector: !useVector, noRerank: !useRerank });
+            const hits = all.slice(0, 5);
             const re = c.expect.map((e) => new RegExp(e, 'i'));
             const ok = (title) => re.some((r) => r.test(title));
             const top1 = hits.length > 0 && ok(hits[0].title);
             const top5 = hits.some((h) => ok(h.title));
-            const d = (0, catalog_search_service_1.decide)(c.q, hits);
+            const rel = (0, catalog_search_service_1.relevantHits)(all);
+            const d = (0, catalog_search_service_1.decide)(c.q, rel);
             decisions[d.kind]++;
-            if (d.kind === 'single' && !ok(d.hit.title))
+            if (d.kind === 'single' && !ok(d.hit.title)) {
                 decisions.wrongSingle++;
+                misses.push(`WRONG [${c.tag}] «${c.q}» → сразу «${d.hit.title.slice(0, 60)}»`);
+            }
+            const rej = (c.reject ?? []).map((e) => new RegExp(e, 'i'));
+            const kept = rel.some((h) => ok(h.title));
+            const junk = rel.filter((h) => rej.some((r) => r.test(h.title)));
+            picked.n++;
+            picked.kept += +kept;
+            picked.clean += +(junk.length === 0);
+            if (!kept || junk.length) {
+                picked.bad.push(`${kept ? '     ' : 'LOST '}${junk.length ? 'JUNK ' : '     '}«${c.q}» → ${rel.length} шт.: ${rel.slice(0, 4).map((h) => `${h.title.slice(0, 45)}${h.rerank !== undefined ? ` [${h.rerank.toFixed(2)}]` : ''}`).join(' | ')}${junk.length ? ` ‖ лишнее: ${junk.slice(0, 3).map((h) => `${h.title.slice(0, 45)}${h.rerank !== undefined ? ` [${h.rerank.toFixed(2)}]` : ''}`).join(' | ')}` : ''}`);
+            }
             const t = byTag.get(c.tag) ?? { n: 0, top1: 0, top5: 0 };
             t.n++;
             t.top1 += +top1;
@@ -60,13 +75,16 @@ async function main() {
         }
         const total = [...byTag.values()].reduce((a, t) => ({ n: a.n + t.n, top1: a.top1 + t.top1, top5: a.top5 + t.top5 }), { n: 0, top1: 0, top5: 0 });
         const pct = (a, b) => `${Math.round((100 * a) / b)}%`;
-        console.log(`\nСеть ${net} (${slug}), режим: ${useVector ? 'текст + триграммы + векторы' : 'текст + триграммы'}`);
+        console.log(`\nСеть ${net} (${slug}), режим: ${useVector ? 'текст + триграммы + векторы' : 'текст + триграммы'}${useRerank ? ' + реранкер' : ''}`);
         for (const [tag, t] of byTag)
             console.log(`  ${tag.padEnd(11)} n=${String(t.n).padStart(2)}  top1 ${pct(t.top1, t.n).padStart(4)}  top5 ${pct(t.top5, t.n).padStart(4)}`);
         console.log(`  ${'ИТОГО'.padEnd(11)} n=${String(total.n).padStart(2)}  top1 ${pct(total.top1, total.n).padStart(4)}  top5 ${pct(total.top5, total.n).padStart(4)}`);
         console.log(`  решения: single ${decisions.single} (из них неверных ${decisions.wrongSingle}), choice ${decisions.choice}, none ${decisions.none}`);
+        console.log(`  подборка (relevantHits): нужное осталось ${pct(picked.kept, picked.n)}, без лишнего ${pct(picked.clean, picked.n)}`);
         if (misses.length)
             console.log('\n' + misses.join('\n'));
+        if (picked.bad.length)
+            console.log('\nПодборка:\n' + picked.bad.join('\n'));
     }
     finally {
         await app.close();

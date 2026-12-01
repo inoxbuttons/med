@@ -37,7 +37,7 @@ export class TokenUsage {
   @Column({ name: 'total_tokens' })
   totalTokens: number;
 
-  /** Задача модели: legacy, nlu, answer, symptoms, agent, embed. */
+  /** Задача модели: legacy, nlu, answer, symptoms, agent, embed, rerank. */
   @Column({ length: 20, nullable: true })
   task: string | null;
 

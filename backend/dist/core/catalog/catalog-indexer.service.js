@@ -15,6 +15,7 @@ var CatalogIndexer_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.CatalogIndexer = exports.EMBEDDING_PORT = void 0;
 exports.buildIndexDocs = buildIndexDocs;
+exports.serviceHead = serviceHead;
 exports.contentHash = contentHash;
 exports.toVectorLiteral = toVectorLiteral;
 const crypto = require("crypto");
@@ -32,6 +33,7 @@ function buildIndexDocs(services, doctors, synonyms) {
             kind: 'service',
             entityId: String(s.id),
             title: s.name,
+            nameText: (0, text_1.expandForIndex)(serviceHead(s.name), synonyms),
             searchText: (0, text_1.expandForIndex)([s.name, s.direction].filter(Boolean).join(' · '), synonyms),
             meta: {
                 direction: s.direction,
@@ -51,6 +53,7 @@ function buildIndexDocs(services, doctors, synonyms) {
             kind: 'doctor',
             entityId: String(d.id),
             title: d.name,
+            nameText: (0, text_1.expandForIndex)(`${d.name} · ${d.speciality}`, synonyms),
             searchText: (0, text_1.expandForIndex)(`${d.name} · ${d.speciality}`, synonyms),
             meta: { speciality: d.speciality, specialityId: d.specialityId, price: d.price, clinics: d.clinics, clinicIds },
         });
@@ -67,11 +70,16 @@ function buildIndexDocs(services, doctors, synonyms) {
             kind: 'speciality',
             entityId: key.slice(0, 255),
             title: spec.title,
+            nameText: (0, text_1.expandForIndex)(spec.title, synonyms),
             searchText: (0, text_1.expandForIndex)(spec.title, synonyms),
             meta: { doctorIds: spec.doctorIds, clinicIds: [...spec.clinicIds] },
         });
     }
     return docs;
+}
+function serviceHead(name) {
+    const head = name.replace(/\s*\(.*$/s, '').replace(/\s*[—–-]\s*$/, '').trim();
+    return head.length >= 3 ? head : name;
 }
 function contentHash(doc) {
     return crypto.createHash('sha1').update(`${doc.title}\n${doc.searchText}`).digest('hex');
@@ -97,13 +105,13 @@ let CatalogIndexer = CatalogIndexer_1 = class CatalogIndexer {
             const hash = contentHash(doc);
             const old = prev.get(`${doc.kind}:${doc.entityId}`);
             const textChanged = !old || old.content_hash !== hash;
-            await this.db.query(`INSERT INTO catalog_index (clinic_net_id, kind, entity_id, title, search_text, content_hash, meta, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, now())
+            await this.db.query(`INSERT INTO catalog_index (clinic_net_id, kind, entity_id, title, name_text, search_text, content_hash, meta, updated_at)
+         VALUES ($1, $2, $3, $4, $8, $5, $6, $7, now())
          ON CONFLICT (clinic_net_id, kind, entity_id) DO UPDATE SET
-           title = EXCLUDED.title, search_text = EXCLUDED.search_text, meta = EXCLUDED.meta, updated_at = now(),
+           title = EXCLUDED.title, name_text = EXCLUDED.name_text, search_text = EXCLUDED.search_text, meta = EXCLUDED.meta, updated_at = now(),
            content_hash = EXCLUDED.content_hash,
            embedding = CASE WHEN catalog_index.content_hash = EXCLUDED.content_hash THEN catalog_index.embedding END,
-           embedding_model = CASE WHEN catalog_index.content_hash = EXCLUDED.content_hash THEN catalog_index.embedding_model END`, [netId, doc.kind, doc.entityId, doc.title, doc.searchText, hash, JSON.stringify(doc.meta)]);
+           embedding_model = CASE WHEN catalog_index.content_hash = EXCLUDED.content_hash THEN catalog_index.embedding_model END`, [netId, doc.kind, doc.entityId, doc.title, doc.searchText, hash, JSON.stringify(doc.meta), doc.nameText]);
             upserted++;
             const staleModel = old?.embedding_model && old.embedding_model !== this.embeddings.model;
             if (textChanged || !old?.has_vec || staleModel)

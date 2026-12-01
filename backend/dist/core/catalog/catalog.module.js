@@ -18,6 +18,7 @@ const common_1 = require("@nestjs/common");
 const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const cloudru_embeddings_service_1 = require("../../adapters/embeddings/cloudru-embeddings.service");
+const cloudru_rerank_service_1 = require("../../adapters/embeddings/cloudru-rerank.service");
 const mis_adapters_module_1 = require("../../adapters/mis/mis-adapters.module");
 const mis_registry_service_1 = require("../../adapters/mis/mis-registry.service");
 const token_usage_entity_1 = require("../../database/entities/token-usage.entity");
@@ -65,6 +66,8 @@ exports.CatalogModule = CatalogModule = __decorate([
         providers: [
             cloudru_embeddings_service_1.CloudRuEmbeddingsService,
             { provide: catalog_indexer_service_1.EMBEDDING_PORT, useExisting: cloudru_embeddings_service_1.CloudRuEmbeddingsService },
+            cloudru_rerank_service_1.CloudRuRerankService,
+            { provide: catalog_search_service_1.RERANK_PORT, useExisting: cloudru_rerank_service_1.CloudRuRerankService },
             catalog_indexer_service_1.CatalogIndexer,
             catalog_search_service_1.CatalogSearch,
             CatalogBootstrap,

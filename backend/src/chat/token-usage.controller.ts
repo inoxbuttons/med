@@ -7,6 +7,9 @@ interface MonthlyUsageRow {
   clinicNetId: number | null;
   clinicNetName: string | null;
   month: string;           // "YYYY-MM"
+  /** Задача: nlu, answer, embed, rerank… — у моделей разная цена, считаются отдельно. */
+  task: string | null;
+  provider: string;
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
@@ -23,19 +26,23 @@ export class TokenUsageController {
   /**
    * GET /admin/token-usage
    * Опциональные параметры: year, month, clinicNetId
-   * Возвращает агрегацию по месяцам и сетям клиник.
+   * Возвращает агрегацию по месяцам, сетям клиник и задачам (реранкер, эмбеддинги, LLM — отдельно).
+   * Опционально task=rerank — только одна задача.
    */
   @Get()
   async getUsage(
     @Query('year') year?: string,
     @Query('month') month?: string,
     @Query('clinicNetId') clinicNetId?: string,
+    @Query('task') task?: string,
   ): Promise<MonthlyUsageRow[]> {
     const qb = this.repo
       .createQueryBuilder('t')
       .leftJoin('t.clinicNet', 'cn')
       .select("to_char(date_trunc('month', t.created_at), 'YYYY-MM')", 'month')
       .addSelect('t.clinic_net_id', 'clinicNetId')
+      .addSelect('t.task', 'task')
+      .addSelect('t.provider', 'provider')
       .addSelect('cn.name', 'clinicNetName')
       .addSelect('SUM(t.prompt_tokens)::int', 'promptTokens')
       .addSelect('SUM(t.completion_tokens)::int', 'completionTokens')
@@ -44,6 +51,8 @@ export class TokenUsageController {
       .groupBy('month')
       .addGroupBy('t.clinic_net_id')
       .addGroupBy('cn.name')
+      .addGroupBy('t.task')
+      .addGroupBy('t.provider')
       .orderBy('month', 'DESC')
       .addOrderBy('t.clinic_net_id', 'ASC');
 
@@ -55,6 +64,10 @@ export class TokenUsageController {
     }
     if (clinicNetId) {
       qb.andWhere('t.clinic_net_id = :clinicNetId', { clinicNetId: Number(clinicNetId) });
+    }
+
+    if (task) {
+      qb.andWhere('t.task = :task', { task });
     }
 
     return qb.getRawMany();

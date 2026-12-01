@@ -2,11 +2,12 @@ import { Injectable, Logger, Module, OnApplicationBootstrap } from '@nestjs/comm
 import { InjectDataSource, TypeOrmModule } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { CloudRuEmbeddingsService } from '../../adapters/embeddings/cloudru-embeddings.service';
+import { CloudRuRerankService } from '../../adapters/embeddings/cloudru-rerank.service';
 import { MisAdaptersModule } from '../../adapters/mis/mis-adapters.module';
 import { MisRegistry } from '../../adapters/mis/mis-registry.service';
 import { TokenUsage } from '../../database/entities/token-usage.entity';
 import { CatalogIndexer, EMBEDDING_PORT } from './catalog-indexer.service';
-import { CatalogSearch } from './catalog-search.service';
+import { CatalogSearch, RERANK_PORT } from './catalog-search.service';
 
 /**
  * При старте переиндексирует сети с локальной БД (каталог в нашей базе — дёшево).
@@ -46,6 +47,8 @@ export class CatalogBootstrap implements OnApplicationBootstrap {
   providers: [
     CloudRuEmbeddingsService,
     { provide: EMBEDDING_PORT, useExisting: CloudRuEmbeddingsService },
+    CloudRuRerankService,
+    { provide: RERANK_PORT, useExisting: CloudRuRerankService },
     CatalogIndexer,
     CatalogSearch,
     CatalogBootstrap,

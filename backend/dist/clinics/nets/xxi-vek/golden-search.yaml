@@ -28,6 +28,8 @@ cases:
   - { q: фгдс, kind: service, tag: abbr, expect: ['гастроскоп', 'ФГДС', 'эзофагогастро'] }
   - { q: мрт мозга, kind: service, tag: abbr, expect: ['^МРТ ГОЛОВНОГО МОЗГА'] }
   - { q: кт брюшной полости, kind: service, tag: abbr, expect: ['^КТ (ОРГАНОВ )?БРЮШНОЙ ПОЛОСТИ'] }
+  - { q: узи, kind: service, tag: abbr, expect: ['^УЗИ', '^Ультразвуковое'], reject: ['^Пункция'] }
+  - { q: узи органов брюшной полости, kind: service, tag: abbr, expect: ['Ультразвуковое исследование брюшной полости'], reject: ['^КТ', '^МРТ'] }
   - { q: эвлк, kind: service, tag: abbr, expect: ['ЭВЛК'] }
   - { q: днк тест, kind: service, tag: abbr, expect: ['Геномикс', 'ДНК', 'генети'] }
 

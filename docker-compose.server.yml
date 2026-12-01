@@ -9,5 +9,8 @@ services:
       # Эмбеддинги каталога (cloud.ru, платно). false — поиск только по тексту и триграммам.
       EMBEDDINGS_ENABLED: ${EMBEDDINGS_ENABLED:-false}
       EMBEDDINGS_MODEL: ${EMBEDDINGS_MODEL:-BAAI/bge-m3}
+      # Реранкер услуг (cloud.ru, платно): последний шаг поиска услуг. false — отбор по покрытию и векторам.
+      RERANK_ENABLED: ${RERANK_ENABLED:-false}
+      RERANK_MODEL: ${RERANK_MODEL:-BAAI/bge-reranker-v2-m3}
       # Тесты: разрешить поле engine в запросе (pipeline/tools). На проде — false.
       CHAT_ALLOW_ENGINE_OVERRIDE: ${CHAT_ALLOW_ENGINE_OVERRIDE:-false}
